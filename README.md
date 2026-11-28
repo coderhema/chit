@@ -134,6 +134,10 @@ and shown in `/status`. Guests always use the default. The menu lists models ver
 against this NIM key: Kimi K3.1 Pro, Nemotron 3 Ultra, Nemotron 3.5 Lightning, and
 Poolside Laguna.
 
+## Stickers
+
+Chit the Chick is a 10-sticker pack the bot uses to react on most turns (greeting, working, success, failure, approval cards, thanks). The text reply is always sent too. Owner toggle: `/stickers on` or `/stickers off`. Add the pack: https://t.me/addstickers/chit_chick_by_chit_your_bot
+
 ## Run it locally
 
 ```bash

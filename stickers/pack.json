@@ -1,0 +1,57 @@
+{
+  "set_name": "chit_chick_by_chit_your_bot",
+  "title": "Chit the Chick",
+  "link": "https://t.me/addstickers/chit_chick_by_chit_your_bot",
+  "stickers": {
+    "hi": {
+      "emoji": "\ud83d\udc4b",
+      "file_id": "CAACAgQAAxUAAWsLL2mmvlsAATq3Q1457GC4WLVCDQACVSAAAoTQWVAZhT8z20K0TD0E",
+      "file": "stickers/webp/hi.webp"
+    },
+    "ok": {
+      "emoji": "\ud83d\udc4d",
+      "file_id": "CAACAgQAAxUAAWsLL2niWt0Gf0JV5_LRnaWXQlJgAAJ9JAACigpYULHrKvkdlPLOPQQ",
+      "file": "stickers/webp/ok.webp"
+    },
+    "think": {
+      "emoji": "\ud83e\udd14",
+      "file_id": "CAACAgQAAxUAAWsLL2k-3KfOnK_fGkHTSR48xEaZAAJxIgACVYxYUNoHAlbzhvXIPQQ",
+      "file": "stickers/webp/think.webp"
+    },
+    "work": {
+      "emoji": "\ud83d\udcbb",
+      "file_id": "CAACAgQAAxUAAWsLL2lHZCpH8wGdOeLpnlGJ8kxpAAKcHgACIzVYUNQ3OreoATWBPQQ",
+      "file": "stickers/webp/work.webp"
+    },
+    "yay": {
+      "emoji": "\ud83c\udf89",
+      "file_id": "CAACAgQAAxUAAWsLL2mWCb-GhlF4FBILHpz9kezfAAK1IgACpjZZUOa-TaoRn5zVPQQ",
+      "file": "stickers/webp/yay.webp"
+    },
+    "oops": {
+      "emoji": "\ud83d\ude05",
+      "file_id": "CAACAgQAAxUAAWsLL2m0IXWZWlWi10GXDM4mC1gWAAJ1IQACWpJYUFmRQjlCP5qYPQQ",
+      "file": "stickers/webp/oops.webp"
+    },
+    "approve": {
+      "emoji": "\u2705",
+      "file_id": "CAACAgQAAxUAAWsLL2mHJt6gHLWoXTM87GLx8zCZAALUIgACII1ZUPFO0SZuer7tPQQ",
+      "file": "stickers/webp/approve.webp"
+    },
+    "sleepy": {
+      "emoji": "\ud83d\ude34",
+      "file_id": "CAACAgQAAxUAAWsLL2mTYcJ48AfJ4r0hjPpvT858AAKCHwACtaFYUDCCcdh7UtvwPQQ",
+      "file": "stickers/webp/sleepy.webp"
+    },
+    "heart": {
+      "emoji": "\u2764\ufe0f",
+      "file_id": "CAACAgQAAxUAAWsLL2k_k3w4Ftdy_R5byh0nYBhAAAI9IQACfb5ZUMTLaAni6wbRPQQ",
+      "file": "stickers/webp/heart.webp"
+    },
+    "huh": {
+      "emoji": "\ud83d\ude15",
+      "file_id": "CAACAgQAAxUAAWsLL2mp9MQZqZLM5Ru54gE2_qV_AAKXHgAC2tVhUHLdB_yJ5tVWPQQ",
+      "file": "stickers/webp/huh.webp"
+    }
+  }
+}

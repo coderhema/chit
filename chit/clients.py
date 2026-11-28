@@ -53,6 +53,14 @@ class Telegram(JsonClient):
     def send_typing(self, chat_id: int) -> None:
         self.request("POST", "sendChatAction", {"chat_id": chat_id, "action": "typing"})
 
+    def send_sticker(self, chat_id: int, file_id: str) -> None:
+        self.request("POST", "sendSticker", {"chat_id": chat_id, "sticker": file_id})
+
+    def set_message_reaction(self, chat_id: int, message_id: int, emoji: str) -> None:
+        self.request("POST", "setMessageReaction", {
+            "chat_id": chat_id, "message_id": message_id,
+            "reaction": [{"type": "emoji", "emoji": emoji}]})
+
     def set_webhook(self, url: str, secret: str) -> Any:
         return self.request("POST", "setWebhook", {
             "url": url, "secret_token": secret, "allowed_updates": ["message", "callback_query"],

@@ -75,6 +75,7 @@ class Config:
     command_timeout: int = 180
     max_agent_steps: int = 10
     allow_file_urls: bool = False  # tests only: permit file:// clones
+    stickers: bool = True  # owner can also toggle at runtime with /stickers
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -108,6 +109,7 @@ class Config:
             command_timeout=int(g("COMMAND_TIMEOUT", "180")),
             max_agent_steps=int(g("MAX_AGENT_STEPS", "10")),
             allow_file_urls=_flag(g("ALLOW_FILE_URLS", "")),
+            stickers=_flag(g("STICKERS", "on")),
         )
 
     @staticmethod

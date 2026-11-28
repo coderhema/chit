@@ -39,7 +39,7 @@ def tool_call(name, **args):
 
 def make_app(tmp: Path, **overrides) -> App:
     env = {"MOCK_LLM": "1", "WORKSPACE_DIR": str(tmp / "ws"), "DATA_DIR": str(tmp / "data"),
-           "ALLOW_FILE_URLS": "1", "TELEGRAM_WEBHOOK_SECRET": "s3cret", **overrides}
+           "ALLOW_FILE_URLS": "1", "TELEGRAM_WEBHOOK_SECRET": "s3cret", "STICKERS": "off", **overrides}
     return App.from_config(Config.from_env(env), ConsoleMessenger(quiet=True))
 
 

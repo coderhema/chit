@@ -16,6 +16,8 @@ from .config import Config
 from .limits import GuestLimits
 from .memory import LocalMemory, Memory, NoMemory, PineconeMemory
 from .policy import GuestPolicy
+from .stickers import (REACTION_EMOJI, StickerPolicy, classify_reply, classify_user,
+                       load_pack, pack_meta)
 from .tools import Toolbox
 from .workspace import Workspace
 
@@ -29,7 +31,7 @@ You have full access. Try:
 - what do you remember about that repo?
 
 When I change code you get a diff card: Approve opens a real PR, Reject throws it away.
-Commands: /status /repos /reset /model /help"""
+Commands: /status /repos /reset /model /stickers /help"""
 
 GUEST_HELP = """Chit: a coding agent on a Fly.io Sprite.
 
@@ -79,6 +81,8 @@ class Messenger(Protocol):
                   per_row: int | None = None) -> None: ...
     def answer_callback(self, callback_id: str, text: str = "") -> None: ...
     def send_typing(self, chat_id: int) -> None: ...
+    def send_sticker(self, chat_id: int, file_id: str) -> None: ...
+    def set_message_reaction(self, chat_id: int, message_id: int, emoji: str) -> None: ...
 
 
 class ConsoleMessenger:
@@ -88,6 +92,8 @@ class ConsoleMessenger:
         self.quiet = quiet
         self.sent: list[tuple[int, str]] = []
         self.cards: list[tuple[int, str, list[tuple[str, str]]]] = []
+        self.stickers: list[tuple[int, str]] = []
+        self.reactions: list[tuple[int, int, str]] = []
 
     def send_message(self, chat_id: int, text: str) -> None:
         self.sent.append((chat_id, text))
@@ -107,6 +113,14 @@ class ConsoleMessenger:
 
     def send_typing(self, chat_id: int) -> None:
         pass
+
+    def send_sticker(self, chat_id: int, file_id: str) -> None:
+        self.stickers.append((chat_id, file_id))
+        if not self.quiet:
+            print(f"\n[bot sticker -> {chat_id}] {file_id}\n")
+
+    def set_message_reaction(self, chat_id: int, message_id: int, emoji: str) -> None:
+        self.reactions.append((chat_id, message_id, emoji))
 
 
 def build_memory(cfg: Config, llm: LLM | None) -> Memory:
@@ -129,6 +143,8 @@ class App:
     limits: GuestLimits | None = None
     _llm: object | None = None
     _guest_llm: object | None = None
+    sticker_ids: dict = field(default_factory=dict)
+    sticker_policy: StickerPolicy = field(default_factory=StickerPolicy)
     _seen: set[int] = field(default_factory=set)
     _locks: dict[int, threading.Lock] = field(default_factory=dict)
     _guests: dict[int, Agent] = field(default_factory=dict)
@@ -146,7 +162,10 @@ class App:
             messenger = Telegram(cfg.telegram_api_url) if cfg.telegram_api_url else ConsoleMessenger()
         limits = GuestLimits(cfg.data_dir / "guest_limits.json",
                              cfg.guest_daily_limit, cfg.guest_global_daily_limit)
-        app = cls(cfg, agent, messenger, memory, github is not None, limits, model)
+        settings = _read_json(cfg.data_dir / "settings.json")
+        enabled = cfg.stickers and settings.get("stickers", True)
+        app = cls(cfg, agent, messenger, memory, github is not None, limits, model,
+                  sticker_ids=load_pack(), sticker_policy=StickerPolicy(enabled=enabled))
         app._guest_llm = model
         # Owner uses a persisted choice; guests always stay on the env/default model.
         if llm is not None:
@@ -168,6 +187,7 @@ class App:
             "repos": self.agent.toolbox.workspace.list_repos(),
             "provider_secrets_in_env": self.cfg.secrets_in_env(),
             "guest_mode": self.cfg.guest_mode,
+            "stickers": self.sticker_policy.enabled,
         }
 
     def status_text(self) -> str:
@@ -181,9 +201,42 @@ class App:
             f"Repos on disk: {', '.join(s['repos']) or 'none'}",
             "Provider secrets in my environment: "
             + (", ".join(secrets) if secrets else "NONE — all calls go through Sprites connectors"),
+            f"Stickers: {'on' if s['stickers'] else 'off'}",
         ]
         return "\n".join(lines)
 
+    def stickers_enabled(self) -> bool:
+        return self.sticker_policy.enabled
+
+    def set_stickers_enabled(self, on: bool) -> str:
+        data = _read_json(self._settings_path())
+        data["stickers"] = on
+        _write_json(self._settings_path(), data)
+        self.sticker_policy.enabled = on
+        return "Stickers are on. I'll react with Chit the Chick most of the time." if on else "Stickers are off."
+
+    def _maybe_sticker(self, chat_id: int, moment: str | None) -> None:
+        if not moment:
+            return
+        file_id = self.sticker_ids.get(moment)
+        if not file_id or not self.sticker_policy.should_send(chat_id):
+            return
+        try:
+            self.messenger.send_sticker(chat_id, file_id)
+            self.sticker_policy.mark_sent(chat_id)
+        except Exception:
+            log.exception("send_sticker %s failed", moment)
+
+    def _maybe_react(self, chat_id: int, message_id: int | None, text: str) -> None:
+        if not self.sticker_policy.enabled or not message_id:
+            return
+        emoji = REACTION_EMOJI.get(classify_user(text))
+        if not emoji:
+            return
+        try:
+            self.messenger.set_message_reaction(chat_id, message_id, emoji)
+        except Exception:
+            log.exception("setMessageReaction failed")
 
     def _settings_path(self) -> Path:
         return self.cfg.data_dir / "settings.json"
@@ -276,6 +329,7 @@ class App:
         message = update.get("message") or {}
         chat_id = (message.get("chat") or {}).get("id")
         text = (message.get("text") or "").strip()
+        message_id = message.get("message_id")
         if chat_id is None or not text:
             return
         if not self.authorized(chat_id):
@@ -285,16 +339,21 @@ class App:
 
         lock = self._locks.setdefault(chat_id, threading.Lock())
         with lock, sprite.hold(f"chat-{chat_id}"):
-            reply = self._respond(chat_id, text)
+            self.sticker_policy.begin_turn(chat_id)
+            self._maybe_react(chat_id, message_id, text)
+            reply, kind = self._respond(chat_id, text)
+            self._maybe_sticker(chat_id, classify_reply(text, reply, kind))
             if reply:
                 self.messenger.send_message(chat_id, reply)
             self._send_new_cards(chat_id)
+            self.sticker_policy.end_turn(chat_id)
 
     def _send_new_cards(self, chat_id: int) -> None:
         toolbox = self._agent_for(chat_id).toolbox
         while toolbox.new_proposals:
             p = toolbox.new_proposals.pop(0)
             text = f"Review: {p.title}\nRepo: {p.repo}\n\n{p.stat}"
+            self._maybe_sticker(chat_id, classify_reply("", text, "card"))
             self.messenger.send_card(chat_id, text, [
                 ("Approve", f"{APPROVE}:{p.id}"), ("Reject", f"{REJECT}:{p.id}"),
                 ("Full diff", f"{DIFF}:{p.id}")])
@@ -313,7 +372,10 @@ class App:
                 return
             result = self.set_model(proposal_id)
             self.messenger.answer_callback(callback_id, "Model updated." if result.startswith("Model set") else "Unavailable.")
+            self.sticker_policy.begin_turn(chat_id)
+            self._maybe_sticker(chat_id, classify_reply("", result, "model"))
             self.messenger.send_message(chat_id, result)
+            self.sticker_policy.end_turn(chat_id)
             return
         toolbox = self._agent_for(chat_id).toolbox
         proposal = toolbox.proposals.get(proposal_id)
@@ -335,9 +397,13 @@ class App:
             except Exception as exc:
                 log.exception("callback %s failed", action)
                 result = f"Failed: {exc}"
+            kind = {APPROVE: "callback_approve", REJECT: "callback_reject", DIFF: "callback_diff"}[action]
+            self.sticker_policy.begin_turn(chat_id)
+            self._maybe_sticker(chat_id, classify_reply("", result, kind))
             self.messenger.send_message(chat_id, result)
+            self.sticker_policy.end_turn(chat_id)
 
-    def _respond(self, chat_id: int, text: str) -> str:
+    def _respond(self, chat_id: int, text: str) -> tuple[str, str]:
         role = self.role(chat_id)
         agent = self._agent_for(chat_id)
         cmd = text.split()[0].split("@")[0].lower()
@@ -346,41 +412,56 @@ class App:
             if role == "guest" and self.limits:
                 left, _ = self.limits.remaining(chat_id)
                 help_text += f"\nTries left today: {left}."
-            return help_text + f"\n\nYour chat id: {chat_id}"
+            kind = "start" if cmd == "/start" else "help"
+            return help_text + f"\n\nYour chat id: {chat_id}", kind
         if cmd == "/status":
             if role == "guest":
                 left, _ = self.limits.remaining(chat_id) if self.limits else (0, 0)
-                return (f"Guest mode: you can try the {self.cfg.guest_subdir}/ folder "
-                        f"of {self.cfg.guest_repo_url}.\n"
-                        f"Tries left today: {left}.\n"
-                        "Approve shows a simulated PR — nothing is pushed.")
-            return self.status_text()
+                return ((f"Guest mode: you can try the {self.cfg.guest_subdir}/ folder "
+                         f"of {self.cfg.guest_repo_url}.\n"
+                         f"Tries left today: {left}.\n"
+                         "Approve shows a simulated PR — nothing is pushed."), "status")
+            return self.status_text(), "status"
         if cmd == "/repos":
             if role == "guest":
                 names = agent.toolbox.workspace.list_repos()
-                return "\n".join(names) or "The demo repo isn't cloned yet. Ask me to run the demo tests."
-            return "\n".join(agent.toolbox.workspace.list_repos()) or "No repos cloned yet."
+                return ("\n".join(names) or "The demo repo isn't cloned yet. Ask me to run the demo tests.", "repos")
+            return ("\n".join(agent.toolbox.workspace.list_repos()) or "No repos cloned yet.", "repos")
         if cmd == "/reset":
             agent.reset(chat_id)
-            return "Conversation cleared (project memory kept)."
+            return "Conversation cleared (project memory kept).", "reset"
+        if cmd == "/stickers":
+            if role != "owner":
+                return "That's an owner-only command.", "stickers"
+            arg = text.split(maxsplit=1)[1].strip().lower() if len(text.split()) > 1 else ""
+            if arg in {"on", "yes", "enable"}:
+                return self.set_stickers_enabled(True), "stickers"
+            if arg in {"off", "no", "disable"}:
+                return self.set_stickers_enabled(False), "stickers"
+            meta = pack_meta()
+            link = meta.get("link", "https://t.me/addstickers/chit_chick_by_chit_your_bot")
+            state = "on" if self.sticker_policy.enabled else "off"
+            return (f"Stickers are {state}. /stickers on or /stickers off.\nAdd the pack: {link}", "stickers")
         if cmd == "/model":
             if role != "owner":
-                return "That's an owner-only command. Guests always use the default model."
+                return "That's an owner-only command. Guests always use the default model.", "model"
             arg = text.split(maxsplit=1)[1].strip() if len(text.split()) > 1 else ""
             if arg:
-                return self.set_model(arg)
+                return self.set_model(arg), "model"
             menu, buttons = self._model_menu()
             self.messenger.send_card(chat_id, menu, buttons, per_row=1)
-            return ""
+            return "", "model"
         if role == "guest" and self.limits:
             reason = self.limits.deny_reason(chat_id)
             if reason:
-                return reason
+                return reason, "error"
             self.limits.consume(chat_id)
         try:
             self.messenger.send_typing(chat_id)
         except Exception:  # typing indicator is best-effort
             pass
+        if classify_user(text) not in {"hi", "heart"}:
+            self._maybe_sticker(chat_id, "work")
 
         def on_tool(name: str) -> None:
             try:
@@ -390,10 +471,10 @@ class App:
 
         extra = GUEST_SYSTEM if role == "guest" else ""
         try:
-            return agent.handle(chat_id, text, on_tool, extra_system=extra)
+            return agent.handle(chat_id, text, on_tool, extra_system=extra), "agent"
         except Exception as exc:
             log.exception("agent failed")
-            return f"Something went wrong: {exc}"
+            return f"Something went wrong: {exc}", "error"
 
     def handle_update_async(self, update: dict) -> None:
         threading.Thread(target=self._safe_handle, args=(update,), daemon=True).start()

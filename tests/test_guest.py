@@ -56,6 +56,7 @@ def guest_app(tmp: Path, **overrides) -> App:
         "WORKSPACE_DIR": str(tmp / "ws"),
         "DATA_DIR": str(tmp / "data"),
         "TELEGRAM_WEBHOOK_SECRET": "s3cret",
+        "STICKERS": "off",
         **overrides,
     }
     return App.from_config(Config.from_env(env), ConsoleMessenger(quiet=True)), origin
