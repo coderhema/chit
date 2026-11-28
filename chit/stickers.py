@@ -1,7 +1,7 @@
 """Chick sticker pack: moment classification and send-rate policy.
 
 Stickers accompany a text reply (they never replace it). The owner can turn
-them off with /stickers off. file_ids live in stickers/pack.json, not in code.
+them off with /stickers off. file_ids live in stickers/pack.json, not in code. Video stickers are preferred, with a static fallback.
 """
 
 from __future__ import annotations
@@ -48,7 +48,10 @@ def load_pack(path: Path | None = None) -> dict[str, str]:
     data = json.loads(p.read_text())
     out: dict[str, str] = {}
     for key, meta in (data.get("stickers") or {}).items():
-        fid = (meta or {}).get("file_id") if isinstance(meta, dict) else meta
+        if isinstance(meta, dict):
+            fid = meta.get("file_id") or meta.get("file_id_static")
+        else:
+            fid = meta
         if fid:
             out[key] = fid
     return out

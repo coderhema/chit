@@ -153,6 +153,15 @@ class AppStickerTest(unittest.TestCase):
         self.assertIn("hi", pack)
         self.assertTrue(pack["hi"].startswith("CAAC"))
 
+    def test_load_pack_prefers_video_then_static(self):
+        path = self.tmp / "pack.json" if hasattr(self, "tmp") else Path(tempfile.mkdtemp()) / "pack.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"stickers": {"hi": {"file_id": "video-1", "file_id_static": "static-1"},'
+                        '"ok": {"file_id_static": "static-2"}}}')
+        got = load_pack(path)
+        self.assertEqual(got["hi"], "video-1")
+        self.assertEqual(got["ok"], "static-2")
+
 
 if __name__ == "__main__":
     unittest.main()

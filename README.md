@@ -136,7 +136,7 @@ Poolside Laguna.
 
 ## Stickers
 
-Chit the Chick is a 10-sticker pack the bot uses to react on most turns (greeting, working, success, failure, approval cards, thanks). The text reply is always sent too. Owner toggle: `/stickers on` or `/stickers off`. Add the pack: https://t.me/addstickers/chit_chick_by_chit_your_bot
+Chit the Chick is a 10-sticker pack the bot uses to react on most turns (greeting, working, success, failure, approval cards, thanks). The text reply is always sent too. Owner toggle: `/stickers on` or `/stickers off`. Add the moving pack: https://t.me/addstickers/chit_chick_moves_by_chit_your_bot (static version: https://t.me/addstickers/chit_chick_by_chit_your_bot)
 
 ## Run it locally
 
