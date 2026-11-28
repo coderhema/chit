@@ -30,12 +30,22 @@ class Telegram(JsonClient):
             self.request("POST", "sendMessage", {
                 "chat_id": chat_id, "text": part, "disable_web_page_preview": True})
 
+    def send_card(self, chat_id: int, text: str, buttons: list[tuple[str, str]]) -> None:
+        """One message with a row of inline buttons: [(label, callback_data), ...]."""
+        self.request("POST", "sendMessage", {
+            "chat_id": chat_id, "text": chunk_text(text)[0], "disable_web_page_preview": True,
+            "reply_markup": {"inline_keyboard": [[{"text": label, "callback_data": data}
+                                                  for label, data in buttons]]}})
+
+    def answer_callback(self, callback_id: str, text: str = "") -> None:
+        self.request("POST", "answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
+
     def send_typing(self, chat_id: int) -> None:
         self.request("POST", "sendChatAction", {"chat_id": chat_id, "action": "typing"})
 
     def set_webhook(self, url: str, secret: str) -> Any:
         return self.request("POST", "setWebhook", {
-            "url": url, "secret_token": secret, "allowed_updates": ["message"],
+            "url": url, "secret_token": secret, "allowed_updates": ["message", "callback_query"],
             "drop_pending_updates": True})
 
     def get_me(self) -> Any:
@@ -54,7 +64,7 @@ class LLM(JsonClient):
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         body: dict[str, Any] = {"model": self.model, "messages": messages,
-                                "temperature": 0.2, "max_tokens": 1500}
+                                "temperature": 0.2, "max_tokens": 900}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -72,7 +82,7 @@ class GitHub(JsonClient):
     def __init__(self, base_url: str, token: str = "", transport: Transport = urllib_transport):
         headers = {"Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2022-11-28",
-                   "User-Agent": "pocket-dev-agent"}
+                   "User-Agent": "chit-agent"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         super().__init__(base_url, headers, transport)

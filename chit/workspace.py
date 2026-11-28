@@ -142,6 +142,19 @@ class Workspace:
             return "No changes."
         return _tail(stat + "\n\n" + _git(cwd, "diff", "--cached"))
 
+    def diff_stat(self, repo: str) -> str:
+        cwd = self.repo_dir(repo)
+        _git(cwd, "add", "-A")
+        return _git(cwd, "diff", "--cached", "--stat", f"origin/{self.default_branch(repo)}")
+
+    def discard(self, repo: str) -> str:
+        """Throw away all local work and return to the remote default branch."""
+        cwd = self.repo_dir(repo)
+        base = self.default_branch(repo)
+        _git(cwd, "reset", "-q", "--hard", f"origin/{base}")
+        _git(cwd, "clean", "-qfd")
+        return f"Discarded local changes in {repo}; back on origin/{base}."
+
     # --- GitHub ------------------------------------------------------------
     def github_slug(self, repo: str) -> str:
         url = _git(self.repo_dir(repo), "remote", "get-url", "origin")

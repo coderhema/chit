@@ -1,8 +1,8 @@
 """One-off admin commands, run inside the Sprite.
 
-    python3 -m pocketdev.admin set-webhook https://<sprite>-<org>.sprites.app
-    python3 -m pocketdev.admin get-me
-    python3 -m pocketdev.admin gateway-list
+    python3 -m chit.admin set-webhook https://<sprite>-<org>.sprites.app
+    python3 -m chit.admin get-me
+    python3 -m chit.admin gateway-list
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ GATEWAY_LIST = "https://api.sprites.dev/v1/gateway/list"
 
 
 def main(argv: list[str]) -> int:
-    load_dotenv(os.environ.get("POCKET_DEV_ENV", Path(__file__).resolve().parent.parent / ".env"))
+    load_dotenv(os.environ.get("CHIT_ENV", Path(__file__).resolve().parent.parent / ".env"))
     cfg = Config.from_env()
     if not argv:
         print(__doc__)

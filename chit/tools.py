@@ -1,11 +1,14 @@
-"""Tools the agent can call, exposed in OpenAI function-calling format."""
+"""Tools the agent can call, exposed in OpenAI function-calling format.
+
+Pull requests are never opened by the model directly: `propose_changes` parks the
+work as a Proposal, and the owner approves or rejects it from a Telegram card."""
 
 from __future__ import annotations
 
 import json
 import re
-import time
-from dataclasses import dataclass
+import secrets
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .clients import GitHub
@@ -24,10 +27,22 @@ I = {"type": "integer"}
 
 
 @dataclass
+class Proposal:
+    id: str
+    repo: str
+    title: str
+    body: str
+    stat: str
+
+
+@dataclass
 class Toolbox:
     workspace: Workspace
     memory: Memory
     github: GitHub | None
+    proposals: dict[str, Proposal] = field(default_factory=dict)
+    new_proposals: list[Proposal] = field(default_factory=list)
+    touched_repos: list[str] = field(default_factory=list)
 
     def specs(self) -> list[dict]:
         specs = [
@@ -51,14 +66,15 @@ class Toolbox:
             _schema("recall", "Retrieve saved notes about a project relevant to a query.",
                     {"project": S, "query": S}, ["project", "query"]),
         ]
+        specs.append(_schema(
+            "propose_changes", "When edits are done and tested, send the owner a diff card. "
+            "Approve opens a GitHub PR; Reject discards the changes. This is the only way to "
+            "open a PR.", {"repo": S, "title": S, "body": S}, ["repo", "title", "body"]))
         if self.github:
-            specs += [
-                _schema("open_pull_request", "Publish the repo's local changes as a new branch "
-                        "and open a GitHub pull request.",
-                        {"repo": S, "title": S, "body": S, "branch": S}, ["repo", "title", "body"]),
-                _schema("create_issue", "Open a GitHub issue. repo_slug is owner/name.",
-                        {"repo_slug": S, "title": S, "body": S}, ["repo_slug", "title", "body"]),
-            ]
+            specs.append(_schema("create_issue", "Open a GitHub issue (only when the owner asks). "
+                                 "repo_slug is owner/name.",
+                                 {"repo_slug": S, "title": S, "body": S},
+                                 ["repo_slug", "title", "body"]))
         return specs
 
     def _handlers(self) -> dict[str, Callable[..., str]]:
@@ -76,31 +92,70 @@ class Toolbox:
             "remember": lambda project, note: mem.remember(project, note),
             "recall": lambda project, query:
                 "\n".join(f"- {n}" for n in mem.recall(project, query)) or "No notes yet.",
-            "open_pull_request": self._open_pr,
+            "propose_changes": self._propose,
             "create_issue": self._create_issue,
         }
 
-    def _open_pr(self, repo: str, title: str, body: str, branch: str = "") -> str:
-        assert self.github
-        branch = branch or "pocket-dev/" + re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] \
-            + f"-{int(time.time()) % 100000}"
-        result = self.workspace.open_pull_request(self.github, repo, branch, title, body)
-        self.memory.remember(repo, f"Opened PR '{title}' on branch {branch}: {result}")
-        return result
+    def _propose(self, repo: str, title: str, body: str) -> str:
+        stat = self.workspace.diff_stat(repo)
+        if not stat:
+            return "Error: there are no changes to propose."
+        proposal = Proposal(secrets.token_hex(4), repo, title, body, stat)
+        self.proposals[proposal.id] = proposal
+        self.new_proposals.append(proposal)
+        return ("Diff card sent to the owner. Nothing is published until they tap Approve. "
+                "Tell them briefly what changed.")
 
     def _create_issue(self, repo_slug: str, title: str, body: str) -> str:
         assert self.github
         issue = self.github.create_issue(repo_slug, title, body)
         return f"Opened issue #{issue.get('number')}: {issue.get('html_url')}"
 
+    # --- owner decisions (called from Telegram buttons, not by the model) ---
+    def approve(self, proposal_id: str) -> str:
+        proposal = self.proposals.pop(proposal_id, None)
+        if proposal is None:
+            return "That proposal is gone (already handled or expired)."
+        if not self.github:
+            self.proposals[proposal_id] = proposal
+            return "GitHub connector is not configured (set GITHUB_API_URL), so no PR was opened."
+        slug = re.sub(r"[^a-z0-9]+", "-", proposal.title.lower()).strip("-")[:40]
+        branch = f"chit/{slug}-{proposal.id}"
+        result = self.workspace.open_pull_request(self.github, proposal.repo, branch,
+                                                  proposal.title, proposal.body)
+        self.memory.remember(proposal.repo, f"PR approved: '{proposal.title}' - {result}")
+        return result
+
+    def reject(self, proposal_id: str) -> str:
+        proposal = self.proposals.pop(proposal_id, None)
+        if proposal is None:
+            return "That proposal is gone (already handled or expired)."
+        result = self.workspace.discard(proposal.repo)
+        self.memory.remember(proposal.repo, f"Owner rejected change '{proposal.title}'.")
+        return result
+
+    def full_diff(self, proposal_id: str) -> str:
+        proposal = self.proposals.get(proposal_id)
+        if proposal is None:
+            return "That proposal is gone (already handled or expired)."
+        return self.workspace.diff(proposal.repo)
+
     def call(self, name: str, arguments: str | dict) -> str:
         handler = self._handlers().get(name)
-        if handler is None or (name in {"open_pull_request", "create_issue"} and not self.github):
+        if handler is None or (name == "create_issue" and not self.github):
             return f"Unknown or unavailable tool: {name}"
         try:
             args = json.loads(arguments or "{}") if isinstance(arguments, str) else arguments
-            return handler(**args)
-        except (WorkspaceError, TypeError, json.JSONDecodeError) as exc:
+            repo = args.get("repo")
+            if isinstance(repo, str) and repo not in self.touched_repos:
+                self.touched_repos.append(repo)
+            result = handler(**args)
+            if name == "clone_repo":
+                cloned = self.workspace.repo_name(args["url"])
+                if cloned not in self.touched_repos:
+                    self.touched_repos.append(cloned)
+            return result
+        except (WorkspaceError, TypeError, KeyError, json.JSONDecodeError) as exc:
             return f"Error: {exc}"
         except Exception as exc:  # surface provider errors to the model instead of crashing
             return f"Error calling {name}: {exc}"

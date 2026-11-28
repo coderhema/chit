@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pocketdev.clients import GitHub
-from pocketdev.workspace import Workspace, WorkspaceError
+from chit.clients import GitHub
+from chit.workspace import Workspace, WorkspaceError
 
 from .helpers import FakeTransport, make_origin_repo
 
@@ -22,7 +22,7 @@ class WorkspaceTest(unittest.TestCase):
                     "https://github.com/a/b; rm -rf /"]:
             with self.assertRaises(WorkspaceError):
                 ws.repo_name(url)
-        self.assertEqual(ws.repo_name("https://github.com/coderhema/pocket-dev.git"), "pocket-dev")
+        self.assertEqual(ws.repo_name("https://github.com/coderhema/chit.git"), "chit")
 
     def test_list_read_search(self):
         self.assertIn("calc.py", self.ws.list_files("demo"))
@@ -67,7 +67,7 @@ class WorkspaceTest(unittest.TestCase):
             ("POST", "/pulls"): {"number": 7, "html_url": "https://github.com/coderhema/demo/pull/7"},
         })
         gh = GitHub("https://gw/github/conn", transport=fake)
-        result = self.ws.open_pull_request(gh, "demo", "pocket-dev/fix", "Fix add", "body")
+        result = self.ws.open_pull_request(gh, "demo", "chit/fix", "Fix add", "body")
         self.assertIn("PR #7", result)
         tree_body = next(b for m, u, h, b in fake.calls if u.endswith("/git/trees"))
         paths = {e["path"]: e["sha"] for e in tree_body["tree"]}

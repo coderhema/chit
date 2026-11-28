@@ -1,0 +1,127 @@
+# Chit
+
+**A coding agent that lives on a [Fly.io Sprite](https://fly.io/sprites/) and that you chat with on Telegram.**
+
+You send Chit a message from your phone. It clones the repo onto its own Linux box,
+reads the code, runs the real tests and makes changes. Then it sends you a **diff card**
+with three buttons: **Approve** opens a GitHub pull request, **Reject** throws the change
+away, **Full diff** shows every line. Nothing gets published unless you tap Approve.
+
+Chit keeps **notes for each project** that survive the Sprite going to sleep. It reads them
+back at the start of every task and adds to them at the end. Replies are kept to a few
+plain lines so it works on mobile data.
+
+Built for [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/) by someone who writes code
+from a phone and a Chromebook.
+
+## Why a Sprite
+
+- **A real computer that sleeps.** Chit runs `git clone`, `pytest` and `npm test` on its
+  own disk (100 GB, kept between runs). When nobody is messaging it, the Sprite pauses
+  and there is no compute bill. A Telegram webhook wakes it in about a second.
+- **No secrets on the box.** Every outside API call (Telegram, the LLM, GitHub, Pinecone)
+  goes through the [Sprites connector gateway](https://docs.fly.io/sprites/concepts/connectors).
+  The tokens stay in the connectors. `/status` shows that no provider keys are in Chit's
+  environment, and the commands Chit runs get an environment with token-like variables removed.
+- **It stays awake while it works.** A Sprite [Tasks API](https://docs.fly.io/sprites/keeping-sprites-running)
+  hold keeps it running until the job finishes, then lets it go back to sleep.
+
+## Sprites connectors used
+
+| Connector | Type | Used for |
+| --- | --- | --- |
+| **GitHub** | OAuth | Issues and pull requests through the REST API. The PR is built with the Git Data API (blobs, tree, commit, ref, pull), so `git push` and git credentials aren't needed |
+| **Custom API: Telegram** | `url_path` auth, template `/bot{token}` | `sendMessage`, inline keyboards, `answerCallbackQuery`, `setWebhook` |
+| **Custom API: NVIDIA NIM** | Bearer header | OpenAI-compatible chat with tool calling, plus embeddings for memory |
+| **Pinecone** (optional) | API key | Project memory: `/indexes/<name>/vectors/upsert` and `/query`, one namespace per repo |
+
+With `MEMORY_BACKEND=local`, memory is a JSON file on the Sprite's disk and Pinecone is skipped.
+
+## How it works
+
+```
+Telegram ──webhook──> https://<sprite>.sprites.app/telegram   (checks the secret header)
+                          │  Sprite service "chit" (python3 -m chit.server, port 8080)
+                          │  task hold while working
+                          ▼
+                     agent loop (NIM, tool calling)
+                       ├─ clone_repo / list_files / read_file / search_code / write_file
+                       ├─ run_command (tests on the Sprite)       ├─ remember / recall
+                       ├─ propose_changes ──> diff card [Approve][Reject][Full diff]
+                       └─ create_issue
+                          │
+            all outside calls ─> https://api.sprites.dev/v1/gateway/<provider>/<conn>/...
+```
+
+Only plain Python 3 standard library: no dependencies to install on the Sprite.
+
+| File | Role |
+| --- | --- |
+| `chit/server.py` | Webhook and `/health` |
+| `chit/app.py` | Telegram messages, buttons, diff cards |
+| `chit/agent.py` | Tool loop, memory at the start and end of a task |
+| `chit/tools.py` | Tools and proposals (approve / reject / full diff) |
+| `chit/workspace.py` | Repos on disk, commands, PR through the Git Data API |
+| `chit/clients.py` | Telegram, NIM, GitHub and Pinecone clients |
+| `chit/memory.py` | Pinecone or local memory |
+| `chit/sprite.py` | Tasks API hold |
+
+## Setup on a Sprite
+
+1. **Create the Sprite** (from any machine logged in with `sprite login`):
+   ```bash
+   sprite create chit --label chit --skip-console
+   ```
+2. **Create the connectors** in the Fly.io dashboard → your org → Sprites → Connectors.
+   For each one, set access to **Sprite label `chit`**:
+   - **GitHub**: Add connector → GitHub → approve OAuth with the `repo` scope.
+   - **Telegram**: Custom API. Base URL `https://api.telegram.org`, auth method *URL path*,
+     template `/bot{token}`, token from @BotFather, test URL `/getMe`.
+   - **NVIDIA NIM**: Custom API. Base URL `https://integrate.api.nvidia.com`, auth method
+     *header* (Bearer), token `nvapi-...` from build.nvidia.com, test URL
+     `https://integrate.api.nvidia.com/v1/models`.
+   - **Pinecone** (optional): API key. Create an index called `chit` first, with dimension
+     1024 and cosine metric, to match `nvidia/nv-embedqa-e5-v5`.
+3. **Fill in `.env`** from `.env.example`, copying each gateway URL from its connector's
+   page. Set `ALLOWED_CHAT_IDS` to your Telegram chat ID, and set `TELEGRAM_WEBHOOK_SECRET`
+   to a random string (`python3 -c "import secrets; print(secrets.token_urlsafe(24))"`).
+4. **Deploy**:
+   ```bash
+   scripts/deploy.sh chit
+   ```
+   This copies the code, runs the tests, and creates the service:
+   ```bash
+   sprite-env services create chit --cmd python3 --args "-m,chit.server" \
+     --dir /home/sprite/chit --env "PORT=8080,PYTHONUNBUFFERED=1" --http-port 8080
+   ```
+   It then runs `sprite url update --auth public` and calls `setWebhook` through the
+   Telegram connector.
+5. Message the bot `/status`.
+
+The Sprite URL is public because Telegram can't log in to Fly. Chit rejects any webhook
+call that doesn't carry the secret, and only answers chats listed in `ALLOWED_CHAT_IDS`.
+
+## Run it locally
+
+```bash
+python3 -m unittest discover -s tests -t .        # 24 tests, no network needed
+MOCK_LLM=1 python3 -m chit.simulate               # chat with a scripted fake model
+MOCK_LLM=1 python3 -m chit.simulate "clone https://github.com/<you>/<repo>" "run <repo> python3 -m pytest -q"
+```
+
+To use real providers locally, set the provider URLs and keys directly
+(`LLM_API_URL=https://integrate.api.nvidia.com/v1`, `LLM_API_KEY=...`). Keys are only used
+when they're set, and `scripts/setup-sprite.sh` refuses to start on a Sprite if they are.
+
+## 60-second demo script
+
+1. `/status`: "Running on a Sprite: yes … Provider secrets in my environment: NONE."
+2. "clone https://github.com/coderhema/chit-demo and run the tests" → "1 failed: test_add".
+3. "fix it" → Chit edits the file, re-runs the tests ("2 passed"), and sends the diff card.
+4. Tap **Full diff**, then **Approve** → "Opened PR #1: https://github.com/…/pull/1". Open the PR.
+5. Wait for the Sprite to sleep, then ask "what do you remember about chit-demo?" → it
+   recalls the failing test and the PR from project memory.
+
+## License
+
+MIT

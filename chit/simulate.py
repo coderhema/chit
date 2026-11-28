@@ -1,7 +1,7 @@
 """Local test mode: feed fake Telegram updates to the app and print replies.
 
-    MOCK_LLM=1 python3 -m pocketdev.simulate "clone https://github.com/psf/requests"
-    MOCK_LLM=1 python3 -m pocketdev.simulate          # interactive prompt
+    MOCK_LLM=1 python3 -m chit.simulate "clone https://github.com/psf/requests"
+    MOCK_LLM=1 python3 -m chit.simulate          # interactive prompt
 
 Uses the real LLM/GitHub/Pinecone if their env vars are set and MOCK_LLM is off.
 """
@@ -22,10 +22,10 @@ CHAT_ID = 1
 
 def main(argv: list[str]) -> None:
     logging.basicConfig(level=logging.WARNING)
-    load_dotenv(os.environ.get("POCKET_DEV_ENV", Path.cwd() / ".env"))
+    load_dotenv(os.environ.get("CHIT_ENV", Path.cwd() / ".env"))
     env = dict(os.environ)
-    env.setdefault("WORKSPACE_DIR", str(Path(tempfile.gettempdir()) / "pocket-dev-sim" / "repos"))
-    env.setdefault("DATA_DIR", str(Path(tempfile.gettempdir()) / "pocket-dev-sim" / "data"))
+    env.setdefault("WORKSPACE_DIR", str(Path(tempfile.gettempdir()) / "chit-sim" / "repos"))
+    env.setdefault("DATA_DIR", str(Path(tempfile.gettempdir()) / "chit-sim" / "data"))
     app = App.from_config(Config.from_env(env), ConsoleMessenger())
 
     def send(text: str, update_id: int) -> None:

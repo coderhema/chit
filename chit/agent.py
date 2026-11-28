@@ -4,25 +4,30 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Protocol
 
 from .tools import Toolbox
 
 log = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = """You are Pocket Dev, a personal coding agent running on a Fly.io Sprite \
-(an isolated, persistent Linux computer). Your owner controls you from Telegram on a phone.
+SYSTEM_PROMPT = """You are Chit, a personal coding agent running on a Fly.io Sprite \
+(an isolated, persistent Linux computer). Your owner chats with you on Telegram from a phone, \
+often on mobile data.
 
 You can clone public GitHub repos onto the Sprite, read and search code, edit files, run \
-commands and tests, show diffs, open GitHub issues and pull requests, and keep per-project \
-notes that survive restarts. API credentials live in Sprites connectors, never on this machine.
+commands and tests, open GitHub issues, and keep per-project notes. API credentials live in \
+Sprites connectors, never on this machine.
 
 Rules:
 - Use tools to get facts; never invent file contents, test results or URLs.
-- Before answering about a project, recall notes for it. After meaningful work (tests run, \
-bug found, PR opened), remember a one-line note.
-- Only open a PR or issue when the owner asks for it.
-- Replies go to a phone: be brief, plain text, no markdown tables. Quote key output lines."""
+- To publish code changes, run the tests, then call propose_changes. The owner approves or \
+rejects from a diff card; you cannot open a PR any other way.
+- Save a one-line note with remember when you learn something worth keeping about a project.
+- Replies go to a phone on mobile data: at most 5 short lines, plain text, no markdown. \
+Quote only the key output line (e.g. "12 passed, 1 failed")."""
+
+MAX_NOTE = 220
 
 
 class ChatModel(Protocol):
@@ -35,43 +40,85 @@ class Agent:
         self.toolbox = toolbox
         self.max_steps = max_steps
         self.history: dict[int, list[dict]] = {}
+        self.active_repo: dict[int, str] = {}
+
+    def _projects_for(self, chat_id: int, text: str) -> list[str]:
+        lowered = text.lower()
+        named = [r for r in self.toolbox.workspace.list_repos() if r.lower() in lowered]
+        if named:
+            return named
+        return [self.active_repo[chat_id]] if chat_id in self.active_repo else []
+
+    def _notes_block(self, chat_id: int, text: str) -> str:
+        blocks = []
+        for repo in self._projects_for(chat_id, text):
+            try:
+                notes = self.toolbox.memory.recall(repo, text)
+            except Exception as exc:  # memory is best-effort; never block the task
+                log.warning("recall failed for %s: %s", repo, exc)
+                continue
+            if notes:
+                blocks.append(f"Notes from earlier sessions on {repo}:\n"
+                              + "\n".join(f"- {n}" for n in notes))
+        return "\n\n".join(blocks)
+
+    def _save_note(self, text: str, reply: str) -> None:
+        for repo in self.toolbox.touched_repos:
+            summary = " ".join(reply.split())[:120]
+            note = f"{time.strftime('%Y-%m-%d')}: asked \"{' '.join(text.split())[:80]}\" -> {summary}"
+            try:
+                self.toolbox.memory.remember(repo, note[:MAX_NOTE])
+            except Exception as exc:
+                log.warning("remember failed for %s: %s", repo, exc)
 
     def handle(self, chat_id: int, text: str, on_tool=None) -> str:
         history = self.history.setdefault(chat_id, [])
         history.append({"role": "user", "content": text})
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}, *history[-12:]]
+        system = SYSTEM_PROMPT
+        notes = self._notes_block(chat_id, text)
+        if notes:
+            system += "\n\n" + notes
+        messages = [{"role": "system", "content": system}, *history[-12:]]
         tools = self.toolbox.specs()
+        self.toolbox.touched_repos.clear()
 
+        reply = None
         for _ in range(self.max_steps):
             msg = self.llm.chat(messages, tools)
             calls = msg.get("tool_calls") or []
             if not calls:
                 reply = (msg.get("content") or "").strip() or "Done."
-                history.append({"role": "assistant", "content": reply})
-                return reply
+                break
             messages.append({"role": "assistant", "content": msg.get("content") or "",
                              "tool_calls": calls})
             for call in calls:
                 fn = call["function"]
                 if on_tool:
                     on_tool(fn["name"])
-                log.info("tool %s %s", fn["name"], fn.get("arguments"))
+                log.info("tool %s %s", fn["name"], (fn.get("arguments") or "")[:200])
                 result = self.toolbox.call(fn["name"], fn.get("arguments") or "{}")
                 messages.append({"role": "tool", "tool_call_id": call.get("id", fn["name"]),
                                  "content": result})
-        reply = "I hit my step limit. Here is where I got to:\n" + messages[-1]["content"][:1500]
+        if reply is None:
+            reply = "I hit my step limit. Last result:\n" + messages[-1]["content"][:600]
+
         history.append({"role": "assistant", "content": reply})
+        if self.toolbox.touched_repos:
+            self.active_repo[chat_id] = self.toolbox.touched_repos[-1]
+            self._save_note(text, reply)
         return reply
 
     def reset(self, chat_id: int) -> None:
         self.history.pop(chat_id, None)
+        self.active_repo.pop(chat_id, None)
 
 
 class MockLLM:
     """Deterministic stand-in for local runs: maps simple commands to tool calls.
 
     Understands: clone <url> | run <repo> <command> | ls <repo> | grep <repo> <pattern>
-    | remember <project>: <note> | recall <project> [query] | diff <repo>."""
+    | remember <project>: <note> | recall <project> [query] | diff <repo>
+    | write <repo> <path> <content> | propose <repo> <title>."""
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         last = messages[-1]
@@ -99,6 +146,14 @@ class MockLLM:
             call = ("recall", {"project": project, "query": query or project})
         elif verb == "diff":
             call = ("show_diff", {"repo": rest})
+        elif verb == "write":
+            repo, _, spec = rest.partition(" ")
+            path, _, content = spec.partition(" ")
+            call = ("write_file", {"repo": repo, "path": path, "content": content + "\n"})
+        elif verb == "propose":
+            repo, _, title = rest.partition(" ")
+            call = ("propose_changes", {"repo": repo, "title": title or "Chit change",
+                                        "body": "Proposed from Telegram via Chit."})
         if call is None:
             return {"role": "assistant", "content": f"[mock] You said: {text}"}
         return {"role": "assistant", "content": "", "tool_calls": [{

@@ -57,12 +57,12 @@ class Config:
     memory_backend: str = "local"  # pinecone | local | off
     pinecone_api_url: str = ""
     pinecone_api_key: str = ""
-    pinecone_index: str = "pocket-dev"
+    pinecone_index: str = "chit"
     pinecone_api_version: str = "2025-04"
 
     # Runtime
-    workspace_dir: Path = Path.home() / "pocket-dev-workspace"
-    data_dir: Path = Path.home() / ".pocket-dev"
+    workspace_dir: Path = Path.home() / "chit-workspace"
+    data_dir: Path = Path.home() / ".chit"
     port: int = 8080
     command_timeout: int = 180
     max_agent_steps: int = 10

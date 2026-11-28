@@ -1,7 +1,7 @@
 """HTTP entry point: Telegram webhook at POST /telegram, health at GET /health.
 
 Run as a Sprite service (see scripts/setup-sprite.sh) or locally:
-    python3 -m pocketdev.server
+    python3 -m chit.server
 """
 
 from __future__ import annotations
@@ -16,12 +16,12 @@ from pathlib import Path
 from .app import App
 from .config import Config, load_dotenv
 
-log = logging.getLogger("pocketdev")
+log = logging.getLogger("chit")
 
 
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
-        server_version = "pocket-dev"
+        server_version = "chit"
 
         def _send(self, status: int, payload: dict) -> None:
             body = json.dumps(payload).encode()
@@ -66,13 +66,13 @@ def make_handler(app: App):
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    load_dotenv(os.environ.get("POCKET_DEV_ENV", Path(__file__).resolve().parent.parent / ".env"))
+    load_dotenv(os.environ.get("CHIT_ENV", Path(__file__).resolve().parent.parent / ".env"))
     cfg = Config.from_env()
     app = App.from_config(cfg)
     if not cfg.webhook_secret:
         log.warning("TELEGRAM_WEBHOOK_SECRET is not set: all webhook calls will be rejected")
     server = ThreadingHTTPServer(("0.0.0.0", cfg.port), make_handler(app))
-    log.info("pocket-dev listening on :%d (%s)", cfg.port, app.status_text().replace("\n", " | "))
+    log.info("chit listening on :%d (%s)", cfg.port, app.status_text().replace("\n", " | "))
     server.serve_forever()
 
 

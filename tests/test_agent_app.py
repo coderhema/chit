@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -7,14 +8,14 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from pocketdev.agent import Agent, MockLLM
-from pocketdev.app import App, ConsoleMessenger
-from pocketdev.clients import LLM, Pinecone, Telegram, chunk_text
-from pocketdev.config import Config
-from pocketdev.memory import LocalMemory, PineconeMemory
-from pocketdev.server import make_handler
-from pocketdev.tools import Toolbox
-from pocketdev.workspace import Workspace
+from chit.agent import Agent, MockLLM
+from chit.app import App, ConsoleMessenger
+from chit.clients import LLM, GitHub, Pinecone, Telegram, chunk_text
+from chit.config import Config
+from chit.memory import LocalMemory, PineconeMemory
+from chit.server import make_handler
+from chit.tools import Toolbox
+from chit.workspace import Workspace
 
 from .helpers import FakeTransport, make_origin_repo
 
@@ -37,7 +38,7 @@ def tool_call(name, **args):
 def make_app(tmp: Path, **overrides) -> App:
     env = {"MOCK_LLM": "1", "WORKSPACE_DIR": str(tmp / "ws"), "DATA_DIR": str(tmp / "data"),
            "ALLOW_FILE_URLS": "1", "TELEGRAM_WEBHOOK_SECRET": "s3cret", **overrides}
-    return App.from_config(Config.from_env(env), ConsoleMessenger())
+    return App.from_config(Config.from_env(env), ConsoleMessenger(quiet=True))
 
 
 class AgentTest(unittest.TestCase):
@@ -74,6 +75,17 @@ class AgentTest(unittest.TestCase):
         reply = Agent(llm, self.box, max_steps=3).handle(1, "loop")
         self.assertIn("step limit", reply)
 
+    def test_project_notes_recalled_at_start_and_saved_at_end(self):
+        origin = make_origin_repo(self.tmp)
+        self.ws.clone(f"file://{origin}")
+        self.box.memory.remember("demo", "tests use unittest, run with python3 -m unittest")
+        llm = ScriptedLLM([tool_call("list_files", repo="demo"),
+                           {"role": "assistant", "content": "2 files."}])
+        Agent(llm, self.box).handle(1, "what is in demo?")
+        self.assertIn("tests use unittest", llm.seen[0][0]["content"])
+        notes = self.box.memory.recall("demo", "what is in demo")
+        self.assertTrue(any('asked "what is in demo?"' in n for n in notes))
+
     def test_mock_llm_round_trip(self):
         reply = Agent(MockLLM(), self.box).handle(1, "remember demo: flaky test in test_io")
         self.assertIn("Saved", reply)
@@ -92,15 +104,15 @@ class MemoryTest(unittest.TestCase):
     def test_pinecone_memory_paths(self):
         fake = FakeTransport({
             ("POST", "/embeddings"): {"data": [{"embedding": [0.1, 0.2]}]},
-            ("POST", "/indexes/pocket-dev/query"): {"matches": [{"metadata": {"note": "hi"}}]},
+            ("POST", "/indexes/chit/query"): {"matches": [{"metadata": {"note": "hi"}}]},
         })
         llm = LLM("https://gw/nim/c1/v1", "m", "e", transport=fake)
-        pc = Pinecone("https://gw/pinecone/c2", "pocket-dev", "2025-04", transport=fake)
+        pc = Pinecone("https://gw/pinecone/c2", "chit", "2025-04", transport=fake)
         mem = PineconeMemory(pc, llm)
         mem.remember("coderhema/demo", "note")
         self.assertEqual(mem.recall("coderhema/demo", "q"), ["hi"])
         upsert = next(c for c in fake.calls if c[1].endswith("/vectors/upsert"))
-        self.assertEqual(upsert[1], "https://gw/pinecone/c2/indexes/pocket-dev/vectors/upsert")
+        self.assertEqual(upsert[1], "https://gw/pinecone/c2/indexes/chit/vectors/upsert")
         self.assertEqual(upsert[3]["namespace"], "coderhema-demo")
         self.assertNotIn("Api-Key", upsert[2])
         embed = fake.calls[0]
@@ -149,7 +161,8 @@ class AppTest(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
         try:
-            health = json.loads(urllib.request.urlopen(f"{base}/health").read())
+            with urllib.request.urlopen(f"{base}/health") as resp:
+                health = json.loads(resp.read())
             self.assertTrue(health["ok"])
             update = json.dumps({"update_id": 9, "message": {"chat": {"id": 1}, "text": "/help"}}).encode()
             bad = urllib.request.Request(f"{base}/telegram", data=update, method="POST",
@@ -157,17 +170,91 @@ class AppTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(bad)
             self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
             good = urllib.request.Request(f"{base}/telegram", data=update, method="POST",
                                           headers={"X-Telegram-Bot-Api-Secret-Token": "s3cret"})
-            self.assertEqual(urllib.request.urlopen(good).status, 200)
+            with urllib.request.urlopen(good) as resp:
+                self.assertEqual(resp.status, 200)
             for _ in range(50):
                 if app.messenger.sent:
                     break
                 threading.Event().wait(0.05)
-            self.assertIn("Pocket Dev", app.messenger.sent[0][1])
+            self.assertIn("Chit", app.messenger.sent[0][1])
         finally:
             server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApprovalFlowTest(unittest.TestCase):
+    """Edits produce a diff card; only the Approve button opens a PR."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        origin = make_origin_repo(self.tmp)
+        self.fake = FakeTransport({
+            ("GET", "/git/ref/heads/main"): {"object": {"sha": "parent"}},
+            ("GET", "/git/commits/parent"): {"tree": {"sha": "basetree"}},
+            ("POST", "/git/blobs"): {"sha": "blob"},
+            ("POST", "/git/trees"): {"sha": "tree"},
+            ("POST", "/git/commits"): {"sha": "commit"},
+            ("POST", "/git/refs"): {},
+            ("POST", "/pulls"): {"number": 3, "html_url": "https://github.com/coderhema/demo/pull/3"},
+        })
+        self.app = make_app(self.tmp, ALLOWED_CHAT_IDS="1")
+        self.app.agent.toolbox.github = GitHub("https://gw/github/c", transport=self.fake)
+        self.uid = 0
+        self.say(f"clone file://{origin}")
+        repo_dir = self.app.agent.toolbox.workspace.repo_dir("demo")
+        subprocess.run(["git", "-C", str(repo_dir), "remote", "set-url", "origin",
+                        "https://github.com/coderhema/demo.git"], check=True)
+        self.say("write demo NOTES.md hello from chit")
+        self.say("propose demo Add notes")
+
+    def say(self, text, chat_id=1):
+        self.uid += 1
+        self.app.handle_update({"update_id": self.uid,
+                                "message": {"chat": {"id": chat_id}, "text": text}})
+
+    def press(self, data, chat_id=1):
+        self.uid += 1
+        self.app.handle_update({"update_id": self.uid, "callback_query": {
+            "id": f"cb{self.uid}", "data": data, "message": {"chat": {"id": chat_id}}}})
+
+    def card(self):
+        cards = self.app.messenger.cards
+        self.assertEqual(len(cards), 1)
+        return cards[0]
+
+    def pulls(self):
+        return [c for c in self.fake.calls if c[1].endswith("/pulls")]
+
+    def test_card_sent_and_no_pr_before_approval(self):
+        _, text, buttons = self.card()
+        self.assertIn("NOTES.md", text)
+        self.assertEqual([b[0] for b in buttons], ["Approve", "Reject", "Full diff"])
+        self.assertEqual(self.pulls(), [])
+
+    def test_full_diff_then_approve_opens_pr_once(self):
+        buttons = dict(self.card()[2])
+        self.press(buttons["Full diff"])
+        self.assertIn("hello from chit", self.app.messenger.sent[-1][1])
+        self.press(buttons["Approve"])
+        self.assertIn("PR #3", self.app.messenger.sent[-1][1])
+        self.press(buttons["Approve"])
+        self.assertIn("already handled", self.app.messenger.sent[-1][1])
+        self.assertEqual(len(self.pulls()), 1)
+
+    def test_reject_discards_changes(self):
+        self.press(dict(self.card()[2])["Reject"])
+        self.assertIn("Discarded", self.app.messenger.sent[-1][1])
+        ws = self.app.agent.toolbox.workspace
+        self.assertFalse((ws.repo_dir("demo") / "NOTES.md").exists())
+        self.assertEqual(self.pulls(), [])
+
+    def test_strangers_cannot_press_buttons(self):
+        self.press(dict(self.card()[2])["Approve"], chat_id=99)
+        self.assertEqual(self.pulls(), [])
