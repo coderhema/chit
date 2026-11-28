@@ -45,8 +45,8 @@ class Config:
     # LLM: NVIDIA NIM, OpenAI-compatible (Custom API connector, Bearer header)
     llm_api_url: str = "https://integrate.api.nvidia.com/v1"
     llm_api_key: str = ""
-    llm_model: str = "meta/llama-3.3-70b-instruct"
-    embed_model: str = "nvidia/nv-embedqa-e5-v5"
+    llm_model: str = "moonshotai/kimi-k3.1-pro"
+    embed_model: str = "snowflake/arctic-embed-l"
     mock_llm: bool = False
 
     # GitHub (OAuth connector)

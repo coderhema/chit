@@ -81,7 +81,7 @@ Only plain Python 3 standard library: no dependencies to install on the Sprite.
      *header* (Bearer), token `nvapi-...` from build.nvidia.com, test URL
      `https://integrate.api.nvidia.com/v1/models`.
    - **Pinecone** (optional): API key. Create an index called `chit` first, with dimension
-     1024 and cosine metric, to match `nvidia/nv-embedqa-e5-v5`.
+     1024 and cosine metric, to match `snowflake/arctic-embed-l`.
 3. **Fill in `.env`** from `.env.example`, copying each gateway URL from its connector's
    page. Set `ALLOWED_CHAT_IDS` to your Telegram chat ID, and set `TELEGRAM_WEBHOOK_SECRET`
    to a random string (`python3 -c "import secrets; print(secrets.token_urlsafe(24))"`).
@@ -100,6 +100,13 @@ Only plain Python 3 standard library: no dependencies to install on the Sprite.
 
 The Sprite URL is public because Telegram can't log in to Fly. Chit rejects any webhook
 call that doesn't carry the secret, and only answers chats listed in `ALLOWED_CHAT_IDS`.
+
+## Models
+
+The defaults are `moonshotai/kimi-k3.1-pro` for chat, which NIM's `/v1/models` lists with
+`supports_tools: true`, and `snowflake/arctic-embed-l` for embeddings (1024 dimensions).
+To use a Nemotron model instead, set `LLM_MODEL`, for example
+`nvidia/nemotron-3.5-super-vl-120b-a12b`. Check that it handles tool calls first.
 
 ## Run it locally
 
