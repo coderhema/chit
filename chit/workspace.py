@@ -148,6 +148,17 @@ class Workspace:
             return "No changes."
         return _tail(stat + "\n\n" + _git(cwd, "diff", "--cached"))
 
+    def patch(self, repo: str) -> str:
+        """Untruncated unified diff of staged+unstaged work versus origin (or the index)."""
+        cwd = self.repo_dir(repo)
+        _git(cwd, "add", "-A")
+        try:
+            base = f"origin/{self.default_branch(repo)}"
+            patch = _git(cwd, "diff", "--cached", base)
+        except WorkspaceError:
+            patch = _git(cwd, "diff", "--cached")
+        return patch
+
     def diff_stat(self, repo: str) -> str:
         cwd = self.repo_dir(repo)
         _git(cwd, "add", "-A")

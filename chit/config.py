@@ -76,6 +76,9 @@ class Config:
     max_agent_steps: int = 10
     allow_file_urls: bool = False  # tests only: permit file:// clones
     stickers: bool = True  # owner can also toggle at runtime with /stickers
+    public_url: str = ""  # https://chit-….sprites.app — used for Mini App links
+    telegram_webapp_secret: str = ""  # hex HMAC key, not the bot token
+    telegram_bot_token: str = ""  # local/tests only; Sprite uses telegram_webapp_secret
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -110,6 +113,9 @@ class Config:
             max_agent_steps=int(g("MAX_AGENT_STEPS", "10")),
             allow_file_urls=_flag(g("ALLOW_FILE_URLS", "")),
             stickers=_flag(g("STICKERS", "on")),
+            public_url=g("PUBLIC_URL", "").rstrip("/"),
+            telegram_webapp_secret=g("TELEGRAM_WEBAPP_SECRET", "").strip(),
+            telegram_bot_token=g("TELEGRAM_BOT_TOKEN", "").strip(),
         )
 
     @staticmethod

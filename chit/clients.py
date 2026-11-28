@@ -24,6 +24,14 @@ def chunk_text(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
     return chunks
 
 
+
+def _keyboard_button(btn: tuple) -> dict:
+    """A callback button (label, data) or a Mini App button (label, 'web_app', url)."""
+    if len(btn) >= 3 and btn[1] == "web_app":
+        return {"text": btn[0], "web_app": {"url": btn[2]}}
+    return {"text": btn[0], "callback_data": btn[1]}
+
+
 class Telegram(JsonClient):
     def send_message(self, chat_id: int, text: str) -> None:
         for part in chunk_text(text):
@@ -36,8 +44,8 @@ class Telegram(JsonClient):
         keyboard: list[list[dict]] = []
         n = per_row or len(buttons) or 1
         row: list[dict] = []
-        for label, data in buttons:
-            row.append({"text": label, "callback_data": data})
+        for btn in buttons:
+            row.append(_keyboard_button(btn))
             if len(row) >= n:
                 keyboard.append(row)
                 row = []

@@ -13,6 +13,8 @@ from . import sprite
 from .agent import Agent, MockLLM
 from .clients import LLM, GitHub, Pinecone, Telegram
 from .config import Config
+from .diffstore import DiffStore
+from .initdata import InitDataError, validate_init_data
 from .limits import GuestLimits
 from .memory import LocalMemory, Memory, NoMemory, PineconeMemory
 from .policy import GuestPolicy
@@ -77,7 +79,7 @@ def _write_json(path: Path, data: dict) -> None:
 
 class Messenger(Protocol):
     def send_message(self, chat_id: int, text: str) -> None: ...
-    def send_card(self, chat_id: int, text: str, buttons: list[tuple[str, str]],
+    def send_card(self, chat_id: int, text: str, buttons: list[tuple],
                   per_row: int | None = None) -> None: ...
     def answer_callback(self, callback_id: str, text: str = "") -> None: ...
     def send_typing(self, chat_id: int) -> None: ...
@@ -100,11 +102,12 @@ class ConsoleMessenger:
         if not self.quiet:
             print(f"\n[bot -> {chat_id}]\n{text}\n")
 
-    def send_card(self, chat_id: int, text: str, buttons: list[tuple[str, str]],
+    def send_card(self, chat_id: int, text: str, buttons: list[tuple],
                   per_row: int | None = None) -> None:
         self.sent.append((chat_id, text))
         self.cards.append((chat_id, text, buttons))
-        labels = "  ".join(f"[{label} -> {data}]" for label, data in buttons)
+        labels = "  ".join(
+            f"[{b[0]} -> {b[2] if len(b) > 2 and b[1] == 'web_app' else b[1]}]" for b in buttons)
         if not self.quiet:
             print(f"\n[bot card -> {chat_id}]\n{text}\n{labels}\n")
 
@@ -145,6 +148,7 @@ class App:
     _guest_llm: object | None = None
     sticker_ids: dict = field(default_factory=dict)
     sticker_policy: StickerPolicy = field(default_factory=StickerPolicy)
+    diffs: DiffStore | None = None
     _seen: set[int] = field(default_factory=set)
     _locks: dict[int, threading.Lock] = field(default_factory=dict)
     _guests: dict[int, Agent] = field(default_factory=dict)
@@ -165,7 +169,8 @@ class App:
         settings = _read_json(cfg.data_dir / "settings.json")
         enabled = cfg.stickers and settings.get("stickers", True)
         app = cls(cfg, agent, messenger, memory, github is not None, limits, model,
-                  sticker_ids=load_pack(), sticker_policy=StickerPolicy(enabled=enabled))
+                  sticker_ids=load_pack(), sticker_policy=StickerPolicy(enabled=enabled),
+                  diffs=DiffStore(cfg.data_dir / "diffs.json"))
         app._guest_llm = model
         # Owner uses a persisted choice; guests always stay on the env/default model.
         if llm is not None:
@@ -354,9 +359,21 @@ class App:
             p = toolbox.new_proposals.pop(0)
             text = f"Review: {p.title}\nRepo: {p.repo}\n\n{p.stat}"
             self._maybe_sticker(chat_id, classify_reply("", text, "card"))
-            self.messenger.send_card(chat_id, text, [
+            buttons: list[tuple] = [
                 ("Approve", f"{APPROVE}:{p.id}"), ("Reject", f"{REJECT}:{p.id}"),
-                ("Full diff", f"{DIFF}:{p.id}")])
+                ("Full diff", f"{DIFF}:{p.id}")]
+            if self.cfg.public_url and self.diffs is not None:
+                try:
+                    patch = toolbox.workspace.patch(p.repo)
+                except Exception:
+                    log.exception("could not snapshot patch for %s", p.id)
+                    patch = ""
+                rec = self.diffs.put(
+                    chat_id=chat_id, proposal_id=p.id, repo=p.repo, title=p.title,
+                    body=p.body, stat=p.stat, diff=patch, simulate=p.simulate)
+                url = f"{self.cfg.public_url}/app/diff?id={rec.id}"
+                buttons.append(("Open diff", "web_app", url))
+            self.messenger.send_card(chat_id, text, buttons, per_row=3)
 
     def _handle_callback(self, query: dict) -> None:
         chat_id = ((query.get("message") or {}).get("chat") or {}).get("id")
@@ -475,6 +492,46 @@ class App:
         except Exception as exc:
             log.exception("agent failed")
             return f"Something went wrong: {exc}", "error"
+
+    def miniapp_secret(self) -> tuple[str, str]:
+        """(bot_token, webapp_secret_hex) used to validate initData."""
+        return self.cfg.telegram_bot_token, self.cfg.telegram_webapp_secret
+
+    def load_diff_for(self, rec_id: str, init_data: str) -> dict:
+        user_id = validate_init_data(init_data, *self.miniapp_secret())["user_id"]
+        rec = self.diffs.get(rec_id) if self.diffs else None
+        if rec is None or rec.chat_id != user_id:
+            raise InitDataError("This diff is gone or isn't yours.")
+        return rec.as_public()
+
+    def handle_miniapp_action(self, rec_id: str, action: str, init_data: str) -> str:
+        user_id = validate_init_data(init_data, *self.miniapp_secret())["user_id"]
+        rec = self.diffs.get(rec_id) if self.diffs else None
+        if rec is None or rec.chat_id != user_id:
+            raise InitDataError("This diff is gone or isn't yours.")
+        if rec.status != "open":
+            return f"That proposal was already {rec.status}."
+        if action not in {"approve", "discard"}:
+            raise InitDataError("Unknown action.")
+        chat_id = rec.chat_id
+        toolbox = self._agent_for(chat_id).toolbox
+        handler = toolbox.approve if action == "approve" else toolbox.reject
+        lock = self._locks.setdefault(chat_id, threading.Lock())
+        with lock, sprite.hold(f"chat-{chat_id}"):
+            try:
+                result = handler(rec.proposal_id)
+            except Exception as exc:
+                log.exception("miniapp %s failed", action)
+                result = f"Failed: {exc}"
+            status = "approved" if action == "approve" else "discarded"
+            if not result.startswith("Failed:"):
+                self.diffs.update_status(rec_id, status)
+            kind = "callback_approve" if action == "approve" else "callback_reject"
+            self.sticker_policy.begin_turn(chat_id)
+            self._maybe_sticker(chat_id, classify_reply("", result, kind))
+            self.messenger.send_message(chat_id, result)
+            self.sticker_policy.end_turn(chat_id)
+        return result
 
     def handle_update_async(self, update: dict) -> None:
         threading.Thread(target=self._safe_handle, args=(update,), daemon=True).start()

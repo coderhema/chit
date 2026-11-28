@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 
 [[ -f .env ]] || { echo "Create .env from .env.example first." >&2; exit 1; }
 
+echo "==> Preparing Mini App env (HMAC secret + public URL)"
+python3 scripts/ensure-miniapp-env.py .env
+
 echo "==> Copying code to sprite '$SPRITE'"
 tar czf - --exclude=.git --exclude=__pycache__ . \
   | sprite exec -s "$SPRITE" --stdin -- bash -c 'mkdir -p ~/chit && tar xzf - -C ~/chit'
@@ -19,6 +22,9 @@ echo "==> Making the Sprite URL public (Telegram must reach /telegram; Chit chec
 sprite config update --url-auth public -s "$SPRITE"
 URL="$(sprite info -s "$SPRITE" | awk '/^URL:/{print $2}')"
 echo "Sprite URL: $URL"
+if [[ -n "$URL" ]]; then
+  python3 scripts/ensure-miniapp-env.py .env --url "$URL"
+fi
 
 echo "==> Registering Telegram webhook through the connector"
 sprite exec -s "$SPRITE" -- bash -lc "cd ~/chit && python3 -m chit.admin set-webhook $URL"

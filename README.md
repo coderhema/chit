@@ -134,6 +134,10 @@ and shown in `/status`. Guests always use the default. The menu lists models ver
 against this NIM key: Kimi K3.1 Pro, Nemotron 3 Ultra, Nemotron 3.5 Lightning, and
 Poolside Laguna.
 
+## Diff Mini App
+
+Diff cards include an **Open diff** button that launches a Telegram Mini App on the Sprite (`/app/diff?id=...`): file list, unified diff with line numbers, light/dark theme, and Approve / Discard via Telegram's MainButton. Guests still get a simulated PR. The page never includes secrets; access is limited to the chat that owns the diff, checked with Telegram `initData` HMAC.
+
 ## Stickers
 
 Chit the Chick is a 10-sticker pack the bot uses to react on most turns (greeting, working, success, failure, approval cards, thanks). The text reply is always sent too. Owner toggle: `/stickers on` or `/stickers off`. Add the moving pack: https://t.me/addstickers/chit_chick_moves_by_chit_your_bot (static version: https://t.me/addstickers/chit_chick_by_chit_your_bot)

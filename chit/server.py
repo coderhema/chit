@@ -1,4 +1,5 @@
-"""HTTP entry point: Telegram webhook at POST /telegram, health at GET /health.
+"""HTTP entry point: Telegram webhook at POST /telegram, health at GET /health,
+and the Mini App diff viewer under /app and /api.
 
 Run as a Sprite service (see scripts/setup-sprite.sh) or locally:
     python3 -m chit.server
@@ -12,11 +13,17 @@ import logging
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from .app import App
 from .config import Config, load_dotenv
+from .initdata import InitDataError
 
 log = logging.getLogger("chit")
+
+ROOT = Path(__file__).resolve().parent.parent
+MINIAPP_HTML = Path(__file__).resolve().parent / "miniapp.html"
+CHICK_PNG = ROOT / "stickers" / "png" / "hi.png"
 
 
 def make_handler(app: App):
@@ -28,19 +35,111 @@ def make_handler(app: App):
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_bytes(self, status: int, body: bytes, content_type: str,
+                        extra: list[tuple[str, str]] | None = None) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in extra or []:
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _init_data(self, query: dict[str, list[str]] | None = None) -> str:
+            return (self.headers.get("X-Telegram-Init-Data")
+                    or (self.headers.get("Authorization") or "").removeprefix("tma ").strip()
+                    or ((query or {}).get("init") or [""])[0])
+
         def do_GET(self) -> None:  # noqa: N802
-            if self.path in {"/", "/health"}:
+            parsed = urlparse(self.path)
+            path, query = parsed.path, parse_qs(parsed.query)
+            if path in {"/", "/health"}:
                 self._send(200, {"ok": True, **app.status()})
+            elif path in {"/app/chick.png", "/app/chick"}:
+                if not CHICK_PNG.is_file():
+                    self._send(404, {"error": "not found"})
+                    return
+                data = CHICK_PNG.read_bytes()
+                self._send_bytes(200, data, "image/png", [("Cache-Control", "public, max-age=86400")])
+            elif path == "/app/diff":
+                self._serve_diff_page(query)
+            elif path == "/api/diff":
+                self._serve_diff_api(query)
             else:
                 self._send(404, {"error": "not found"})
 
         def do_POST(self) -> None:  # noqa: N802
-            if self.path != "/telegram":
-                self._send(404, {"error": "not found"})
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path == "/telegram":
+                self._telegram_webhook()
                 return
+            if path == "/api/diff/action":
+                self._diff_action()
+                return
+            self._send(404, {"error": "not found"})
+
+        def _serve_diff_page(self, query: dict[str, list[str]]) -> None:
+            if not MINIAPP_HTML.is_file():
+                self._send(500, {"error": "mini app missing"})
+                return
+            html = MINIAPP_HTML.read_text()
+            rec_id = (query.get("id") or [""])[0]
+            init = self._init_data(query)
+            if rec_id and init:
+                try:
+                    payload = app.load_diff_for(rec_id, init)
+                    boot = json.dumps(payload)
+                    html = html.replace(
+                        "<div id=\"main\">",
+                        f"<script type=\"application/json\" id=\"boot\">{boot}</script>\n  <div id=\"main\">",
+                        1,
+                    )
+                except InitDataError:
+                    pass  # page JS will fetch and show the error
+            self._send_bytes(200, html.encode(), "text/html; charset=utf-8", [
+                ("Cache-Control", "no-store"),
+                ("Content-Security-Policy",
+                 "default-src 'self'; img-src 'self' data:; "
+                 "style-src 'self' 'unsafe-inline'; "
+                 "script-src 'self' 'unsafe-inline' https://telegram.org; "
+                 "connect-src 'self';"),
+            ])
+
+        def _serve_diff_api(self, query: dict[str, list[str]]) -> None:
+            rec_id = (query.get("id") or [""])[0]
+            try:
+                payload = app.load_diff_for(rec_id, self._init_data(query))
+            except InitDataError as exc:
+                self._send(403, {"error": str(exc)})
+                return
+            self._send(200, payload)
+
+        def _diff_action(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 100_000:
+                self._send(413, {"error": "too large"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except json.JSONDecodeError:
+                self._send(400, {"error": "bad json"})
+                return
+            rec_id = str(body.get("id") or "")
+            action = str(body.get("action") or "")
+            init = self._init_data() or str(body.get("initData") or "")
+            try:
+                message = app.handle_miniapp_action(rec_id, action, init)
+            except InitDataError as exc:
+                self._send(403, {"error": str(exc)})
+                return
+            self._send(200, {"ok": True, "message": message})
+
+        def _telegram_webhook(self) -> None:
             secret = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
             if not app.cfg.webhook_secret or not hmac.compare_digest(secret, app.cfg.webhook_secret):
                 self._send(403, {"error": "bad secret"})
@@ -54,7 +153,6 @@ def make_handler(app: App):
             except json.JSONDecodeError:
                 self._send(400, {"error": "bad json"})
                 return
-            # Ack immediately; the agent replies via sendMessage when it's done.
             app.handle_update_async(update)
             self._send(200, {"ok": True})
 
@@ -71,6 +169,8 @@ def main() -> None:
     app = App.from_config(cfg)
     if not cfg.webhook_secret:
         log.warning("TELEGRAM_WEBHOOK_SECRET is not set: all webhook calls will be rejected")
+    if not (cfg.telegram_webapp_secret or cfg.telegram_bot_token):
+        log.warning("TELEGRAM_WEBAPP_SECRET is not set: the Mini App cannot validate initData")
     server = ThreadingHTTPServer(("0.0.0.0", cfg.port), make_handler(app))
     log.info("chit listening on :%d (%s)", cfg.port, app.status_text().replace("\n", " | "))
     server.serve_forever()
