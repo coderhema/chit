@@ -122,13 +122,16 @@ when they're set, and `scripts/setup-sprite.sh` refuses to start on a Sprite if 
 
 ## 60-second demo script
 
-1. `/status`: "Running on a Sprite: yes … Provider secrets in my environment: NONE."
-2. "clone https://github.com/coderhema/chit-demo and run the tests" → "1 failed: test_add".
-   (`demo-repo/` here holds the files for that repo.)
-3. "fix it" → Chit edits the file, re-runs the tests ("2 passed"), and sends the diff card.
-4. Tap **Full diff**, then **Approve** → "Opened PR #1: https://github.com/…/pull/1". Open the PR.
-5. Wait for the Sprite to sleep, then ask "what do you remember about chit-demo?" → it
-   recalls the failing test and the PR from project memory.
+The `demo/` folder holds a tiny project with one failing test, so the demo uses this same repo.
+
+1. `/status`: "Running on a Sprite: yes ... Provider secrets in my environment: NONE."
+2. "clone https://github.com/coderhema/chit, then run the tests in the demo folder"
+   (`cd demo && python3 -m unittest -q`) -> "1 failed: test_add".
+3. "fix it" -> Chit edits `demo/calc.py`, re-runs the test ("OK"), and sends the diff card.
+4. Tap **Full diff**, then **Approve** -> "Opened PR #1: https://github.com/coderhema/chit/pull/1".
+   Open the PR.
+5. Wait for the Sprite to sleep, then ask "what do you remember about chit?" -> it recalls the
+   failing test and the PR from project memory.
 
 ## License
 
