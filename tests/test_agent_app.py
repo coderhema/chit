@@ -143,6 +143,12 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(fake.calls[1][2]["Authorization"], "Bearer nvapi-x")
 
 
+    def test_list_models(self):
+        fake = FakeTransport({("GET", "/models"): {"data": [{"id": "moonshotai/kimi-k3.1-pro"}, {"id": "x"}]}})
+        self.assertEqual(LLM("https://gw/v1", "m", "e", transport=fake).list_models(),
+                         ["moonshotai/kimi-k3.1-pro", "x"])
+
+
 class AppTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -264,3 +270,89 @@ class ApprovalFlowTest(unittest.TestCase):
     def test_strangers_cannot_press_buttons(self):
         self.press(dict(self.card()[2])["Approve"], chat_id=99)
         self.assertEqual(self.pulls(), [])
+
+
+class ModelCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        scrubbed = {k: v for k, v in os.environ.items() if k not in Config().secret_names()}
+        patcher = unittest.mock.patch.dict(os.environ, scrubbed, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.app = make_app(self.tmp, OWNER_CHAT_ID="1", GUEST_MODE="on")
+        self.uid = 0
+
+    def say(self, text, chat_id=1):
+        self.uid += 1
+        self.app.handle_update({"update_id": self.uid,
+                                "message": {"chat": {"id": chat_id}, "text": text}})
+        return self.app.messenger.sent[-1][1] if self.app.messenger.sent else ""
+
+    def press(self, data, chat_id=1):
+        self.uid += 1
+        self.app.handle_update({"update_id": self.uid, "callback_query": {
+            "id": f"cb{self.uid}", "data": data, "message": {"chat": {"id": chat_id}}}})
+
+    def test_menu_lists_curated_models(self):
+        self.say("/model")
+        self.assertTrue(self.app.messenger.cards)
+        _, text, buttons = self.app.messenger.cards[-1]
+        self.assertIn("moonshotai/kimi-k3.1-pro", text)
+        ids = [b[1].split(":", 1)[1] for b in buttons]
+        self.assertEqual(ids, [
+            "moonshotai/kimi-k3.1-pro",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "poolside/laguna-xs-2.1",
+        ])
+        self.assertTrue(buttons[0][0].startswith("✓"))
+
+    def test_set_by_id_persists_and_status_shows_it(self):
+        reply = self.say("/model poolside/laguna-xs-2.1")
+        self.assertIn("Poolside Laguna", reply)
+        status = self.say("/status")
+        self.assertIn("poolside/laguna-xs-2.1", status)
+        settings = json.loads((self.tmp / "data" / "settings.json").read_text())
+        self.assertEqual(settings["llm_model"], "poolside/laguna-xs-2.1")
+        again = make_app(self.tmp, OWNER_CHAT_ID="1", GUEST_MODE="on")
+        self.assertEqual(again.current_model(), "poolside/laguna-xs-2.1")
+        self.assertIn("poolside/laguna-xs-2.1", again.status_text())
+
+    def test_unknown_id_rejected(self):
+        reply = self.say("/model definitely-not-a-model")
+        self.assertIn("isn't on the available list", reply)
+        self.assertEqual(self.app.current_model(), "moonshotai/kimi-k3.1-pro")
+
+    def test_callback_switches_owner_only(self):
+        self.press("md:nvidia/nemotron-3-ultra-550b-a55b")
+        self.assertIn("Nemotron 3 Ultra", self.app.messenger.sent[-1][1])
+        self.assertEqual(self.app.current_model(), "nvidia/nemotron-3-ultra-550b-a55b")
+        self.press("md:poolside/laguna-xs-2.1", chat_id=7)
+        self.assertIn("owner-only", self.app.messenger.sent[-1][1].lower())
+        self.assertEqual(self.app.current_model(), "nvidia/nemotron-3-ultra-550b-a55b")
+
+    def test_guest_cannot_use_command(self):
+        reply = self.say("/model", chat_id=7)
+        self.assertIn("owner-only", reply.lower())
+        self.assertFalse(self.app.messenger.cards)
+        reply = self.say("/model poolside/laguna-xs-2.1", chat_id=7)
+        self.assertIn("owner-only", reply.lower())
+        self.assertEqual(self.app.current_model(), "moonshotai/kimi-k3.1-pro")
+
+    def test_available_models_filtered_by_gateway_list(self):
+        fake = FakeTransport({
+            ("GET", "/models"): {"data": [
+                {"id": "moonshotai/kimi-k3.1-pro"},
+                {"id": "poolside/laguna-xs-2.1"},
+                {"id": "some/other"},
+            ]},
+        })
+        llm = LLM("https://gw/nim/c1/v1", "moonshotai/kimi-k3.1-pro", "e", transport=fake)
+        self.app._llm = llm
+        self.app.cfg = Config.from_env({
+            "MOCK_LLM": "0", "DATA_DIR": str(self.tmp / "data"), "OWNER_CHAT_ID": "1",
+            "LLM_API_URL": "https://gw/nim/c1/v1",
+        })
+        ids = [m for m, _ in self.app.available_models()]
+        self.assertEqual(ids, ["moonshotai/kimi-k3.1-pro", "poolside/laguna-xs-2.1"])
+        self.assertIn("isn't on the available list", self.app.set_model("nvidia/nemotron-3-ultra-550b-a55b"))

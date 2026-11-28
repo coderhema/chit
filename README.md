@@ -127,15 +127,17 @@ call that doesn't carry the secret, and only answers chats listed in `ALLOWED_CH
 
 ## Models
 
-The defaults are `moonshotai/kimi-k3.1-pro` for chat, which NIM's `/v1/models` lists with
-`supports_tools: true`, and `snowflake/arctic-embed-l` for embeddings (1024 dimensions).
-To use a Nemotron model instead, set `LLM_MODEL`, for example
-`nvidia/nemotron-3.5-super-vl-120b-a12b`. Check that it handles tool calls first.
+The default chat model is `moonshotai/kimi-k3.1-pro` (`supports_tools: true`). Embeddings
+use `snowflake/arctic-embed-l` (1024 dimensions). The owner can switch chat models from
+Telegram with `/model` (tap a button, or `/model <id>`). The choice is saved on the Sprite
+and shown in `/status`. Guests always use the default. The menu lists models verified
+against this NIM key: Kimi K3.1 Pro, Nemotron 3 Ultra, Nemotron 3.5 Lightning, and
+Poolside Laguna.
 
 ## Run it locally
 
 ```bash
-python3 -m unittest discover -s tests -t .        # 24 tests, no network needed
+python3 -m unittest discover -s tests -t .        # no network needed
 MOCK_LLM=1 python3 -m chit.simulate               # chat with a scripted fake model
 MOCK_LLM=1 python3 -m chit.simulate "clone https://github.com/<you>/<repo>" "run <repo> python3 -m pytest -q"
 ```

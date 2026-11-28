@@ -30,12 +30,22 @@ class Telegram(JsonClient):
             self.request("POST", "sendMessage", {
                 "chat_id": chat_id, "text": part, "disable_web_page_preview": True})
 
-    def send_card(self, chat_id: int, text: str, buttons: list[tuple[str, str]]) -> None:
-        """One message with a row of inline buttons: [(label, callback_data), ...]."""
+    def send_card(self, chat_id: int, text: str, buttons: list[tuple[str, str]],
+                  per_row: int | None = None) -> None:
+        """Inline buttons: [(label, callback_data), ...]. per_row=1 puts each on its own row."""
+        keyboard: list[list[dict]] = []
+        n = per_row or len(buttons) or 1
+        row: list[dict] = []
+        for label, data in buttons:
+            row.append({"text": label, "callback_data": data})
+            if len(row) >= n:
+                keyboard.append(row)
+                row = []
+        if row:
+            keyboard.append(row)
         self.request("POST", "sendMessage", {
             "chat_id": chat_id, "text": chunk_text(text)[0], "disable_web_page_preview": True,
-            "reply_markup": {"inline_keyboard": [[{"text": label, "callback_data": data}
-                                                  for label, data in buttons]]}})
+            "reply_markup": {"inline_keyboard": keyboard}})
 
     def answer_callback(self, callback_id: str, text: str = "") -> None:
         self.request("POST", "answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
@@ -70,6 +80,10 @@ class LLM(JsonClient):
             body["tool_choice"] = "auto"
         resp = self.request("POST", "chat/completions", body)
         return resp["choices"][0]["message"]
+
+    def list_models(self) -> list[str]:
+        resp = self.request("GET", "models")
+        return [m["id"] for m in resp.get("data", []) if m.get("id")]
 
     def embed(self, text: str, input_type: str) -> list[float]:
         resp = self.request("POST", "embeddings", {
