@@ -64,7 +64,7 @@ class LLM(JsonClient):
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         body: dict[str, Any] = {"model": self.model, "messages": messages,
-                                "temperature": 0.2, "max_tokens": 900}
+                                "temperature": 0.2, "max_tokens": 4096}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"

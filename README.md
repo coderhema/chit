@@ -118,7 +118,7 @@ Only plain Python 3 standard library: no dependencies to install on the Sprite.
    sprite-env services create chit --cmd python3 --args "-m,chit.server" \
      --dir /home/sprite/chit --env "PORT=8080,PYTHONUNBUFFERED=1" --http-port 8080
    ```
-   It then runs `sprite url update --auth public` and calls `setWebhook` through the
+   It then runs `sprite config update --url-auth public` and calls `setWebhook` through the
    Telegram connector.
 5. Message the bot `/status`.
 

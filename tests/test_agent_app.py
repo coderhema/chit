@@ -1,8 +1,10 @@
 import json
+import os
 import subprocess
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -144,6 +146,10 @@ class ClientTest(unittest.TestCase):
 class AppTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        scrubbed = {k: v for k, v in os.environ.items() if k not in Config().secret_names()}
+        patcher = unittest.mock.patch.dict(os.environ, scrubbed, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_commands_and_auth(self):
         app = make_app(self.tmp, ALLOWED_CHAT_IDS="42")
@@ -169,7 +175,7 @@ class AppTest(unittest.TestCase):
                                          headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"})
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(bad)
-            self.assertEqual(ctx.exception.code, 401)
+            self.assertEqual(ctx.exception.code, 403)
             ctx.exception.close()
             good = urllib.request.Request(f"{base}/telegram", data=update, method="POST",
                                           headers={"X-Telegram-Bot-Api-Secret-Token": "s3cret"})

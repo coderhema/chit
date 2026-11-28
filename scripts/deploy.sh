@@ -16,8 +16,8 @@ echo "==> Installing service"
 sprite exec -s "$SPRITE" -- bash -lc 'cd ~/chit && bash scripts/setup-sprite.sh'
 
 echo "==> Making the Sprite URL public (Telegram must reach /telegram; Chit checks the secret)"
-sprite url update --auth public -s "$SPRITE"
-URL="$(sprite url -s "$SPRITE" | grep -Eo 'https://[^ ]+sprites\.app' | head -1)"
+sprite config update --url-auth public -s "$SPRITE"
+URL="$(sprite info -s "$SPRITE" | awk '/^URL:/{print $2}')"
 echo "Sprite URL: $URL"
 
 echo "==> Registering Telegram webhook through the connector"

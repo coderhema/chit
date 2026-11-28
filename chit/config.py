@@ -110,8 +110,11 @@ class Config:
             allow_file_urls=_flag(g("ALLOW_FILE_URLS", "")),
         )
 
+    @staticmethod
+    def secret_names() -> list[str]:
+        return ["LLM_API_KEY", "GITHUB_TOKEN", "PINECONE_API_KEY", "TELEGRAM_BOT_TOKEN",
+                "NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY", "OPENAI_API_KEY", "GH_TOKEN"]
+
     def secrets_in_env(self) -> list[str]:
         """Names of provider credentials present in this process (should be empty on a Sprite)."""
-        names = ["LLM_API_KEY", "GITHUB_TOKEN", "PINECONE_API_KEY", "TELEGRAM_BOT_TOKEN",
-                 "NVIDIA_API_KEY", "OPENAI_API_KEY", "GH_TOKEN"]
-        return [n for n in names if os.environ.get(n)]
+        return [n for n in self.secret_names() if os.environ.get(n)]

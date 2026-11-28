@@ -43,7 +43,7 @@ def make_handler(app: App):
                 return
             secret = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
             if not app.cfg.webhook_secret or not hmac.compare_digest(secret, app.cfg.webhook_secret):
-                self._send(401, {"error": "bad secret"})
+                self._send(403, {"error": "bad secret"})
                 return
             length = int(self.headers.get("Content-Length") or 0)
             if length > 1_000_000:
