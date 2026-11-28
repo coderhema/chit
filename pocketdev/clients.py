@@ -1,0 +1,130 @@
+"""Provider clients. Each takes a base URL that is either a Sprites gateway URL
+(no key needed) or the provider's own URL plus a key for local runs."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .http import JsonClient, Transport, urllib_transport
+
+TELEGRAM_LIMIT = 4000
+
+
+def chunk_text(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
+    """Split text into Telegram-sized chunks, preferring line breaks."""
+    text = text or "(empty)"
+    chunks: list[str] = []
+    while len(text) > limit:
+        cut = text.rfind("\n", 0, limit)
+        if cut <= 0:
+            cut = limit
+        chunks.append(text[:cut])
+        text = text[cut:].lstrip("\n")
+    chunks.append(text)
+    return chunks
+
+
+class Telegram(JsonClient):
+    def send_message(self, chat_id: int, text: str) -> None:
+        for part in chunk_text(text):
+            self.request("POST", "sendMessage", {
+                "chat_id": chat_id, "text": part, "disable_web_page_preview": True})
+
+    def send_typing(self, chat_id: int) -> None:
+        self.request("POST", "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+
+    def set_webhook(self, url: str, secret: str) -> Any:
+        return self.request("POST", "setWebhook", {
+            "url": url, "secret_token": secret, "allowed_updates": ["message"],
+            "drop_pending_updates": True})
+
+    def get_me(self) -> Any:
+        return self.request("GET", "getMe")
+
+
+class LLM(JsonClient):
+    """OpenAI-compatible chat + embeddings (NVIDIA NIM)."""
+
+    def __init__(self, base_url: str, model: str, embed_model: str, api_key: str = "",
+                 transport: Transport = urllib_transport):
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        super().__init__(base_url, headers, transport, timeout=120)
+        self.model = model
+        self.embed_model = embed_model
+
+    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        body: dict[str, Any] = {"model": self.model, "messages": messages,
+                                "temperature": 0.2, "max_tokens": 1500}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        resp = self.request("POST", "chat/completions", body)
+        return resp["choices"][0]["message"]
+
+    def embed(self, text: str, input_type: str) -> list[float]:
+        resp = self.request("POST", "embeddings", {
+            "model": self.embed_model, "input": [text],
+            "input_type": input_type, "encoding_format": "float", "truncate": "END"})
+        return resp["data"][0]["embedding"]
+
+
+class GitHub(JsonClient):
+    def __init__(self, base_url: str, token: str = "", transport: Transport = urllib_transport):
+        headers = {"Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28",
+                   "User-Agent": "pocket-dev-agent"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        super().__init__(base_url, headers, transport)
+
+    def create_issue(self, repo: str, title: str, body: str) -> dict:
+        return self.request("POST", f"repos/{repo}/issues", {"title": title, "body": body})
+
+    def get_ref_sha(self, repo: str, branch: str) -> str:
+        return self.request("GET", f"repos/{repo}/git/ref/heads/{branch}")["object"]["sha"]
+
+    def get_commit_tree(self, repo: str, sha: str) -> str:
+        return self.request("GET", f"repos/{repo}/git/commits/{sha}")["tree"]["sha"]
+
+    def create_blob(self, repo: str, content_b64: str) -> str:
+        return self.request("POST", f"repos/{repo}/git/blobs",
+                            {"content": content_b64, "encoding": "base64"})["sha"]
+
+    def create_tree(self, repo: str, base_tree: str, entries: list[dict]) -> str:
+        return self.request("POST", f"repos/{repo}/git/trees",
+                            {"base_tree": base_tree, "tree": entries})["sha"]
+
+    def create_commit(self, repo: str, message: str, tree: str, parent: str) -> str:
+        return self.request("POST", f"repos/{repo}/git/commits",
+                            {"message": message, "tree": tree, "parents": [parent]})["sha"]
+
+    def create_ref(self, repo: str, branch: str, sha: str) -> None:
+        self.request("POST", f"repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
+
+    def create_pull(self, repo: str, title: str, head: str, base: str, body: str) -> dict:
+        return self.request("POST", f"repos/{repo}/pulls",
+                            {"title": title, "head": head, "base": base, "body": body})
+
+
+class Pinecone(JsonClient):
+    """Vector upsert/query through the Sprites Pinecone connector.
+
+    The gateway resolves the index host, so paths are /indexes/<name>/... ."""
+
+    def __init__(self, base_url: str, index: str, api_version: str, api_key: str = "",
+                 transport: Transport = urllib_transport):
+        headers = {"X-Pinecone-Api-Version": api_version}
+        if api_key:
+            headers["Api-Key"] = api_key
+        super().__init__(base_url, headers, transport)
+        self.index = index
+
+    def upsert(self, namespace: str, vec_id: str, values: list[float], metadata: dict) -> None:
+        self.request("POST", f"indexes/{self.index}/vectors/upsert", {
+            "namespace": namespace,
+            "vectors": [{"id": vec_id, "values": values, "metadata": metadata}]})
+
+    def query(self, namespace: str, values: list[float], top_k: int = 5) -> list[dict]:
+        resp = self.request("POST", f"indexes/{self.index}/query", {
+            "namespace": namespace, "vector": values, "topK": top_k, "includeMetadata": True})
+        return resp.get("matches", [])

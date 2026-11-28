@@ -1,0 +1,103 @@
+"""Configuration loaded from the environment (and an optional .env file).
+
+On a Sprite, every *_API_URL points at a Sprites connector gateway URL and no
+*_API_KEY is set: the gateway attaches credentials. Locally you can point the
+URLs straight at the providers and set the keys instead.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def load_dotenv(path: str | os.PathLike[str]) -> None:
+    """Load KEY=VALUE lines into os.environ without overriding existing values."""
+    p = Path(path)
+    if not p.is_file():
+        return
+    for raw in p.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        os.environ.setdefault(key, value)
+
+
+def _csv_ints(value: str) -> frozenset[int]:
+    return frozenset(int(v) for v in value.replace(" ", "").split(",") if v)
+
+
+def _flag(value: str) -> bool:
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Config:
+    # Telegram (Custom API connector: base https://api.telegram.org, url_path /bot{token})
+    telegram_api_url: str = ""
+    webhook_secret: str = ""
+    allowed_chat_ids: frozenset[int] = field(default_factory=frozenset)
+
+    # LLM: NVIDIA NIM, OpenAI-compatible (Custom API connector, Bearer header)
+    llm_api_url: str = "https://integrate.api.nvidia.com/v1"
+    llm_api_key: str = ""
+    llm_model: str = "meta/llama-3.3-70b-instruct"
+    embed_model: str = "nvidia/nv-embedqa-e5-v5"
+    mock_llm: bool = False
+
+    # GitHub (OAuth connector)
+    github_api_url: str = ""
+    github_token: str = ""
+
+    # Memory
+    memory_backend: str = "local"  # pinecone | local | off
+    pinecone_api_url: str = ""
+    pinecone_api_key: str = ""
+    pinecone_index: str = "pocket-dev"
+    pinecone_api_version: str = "2025-04"
+
+    # Runtime
+    workspace_dir: Path = Path.home() / "pocket-dev-workspace"
+    data_dir: Path = Path.home() / ".pocket-dev"
+    port: int = 8080
+    command_timeout: int = 180
+    max_agent_steps: int = 10
+    allow_file_urls: bool = False  # tests only: permit file:// clones
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> "Config":
+        e = dict(os.environ if env is None else env)
+        g = e.get
+        return cls(
+            telegram_api_url=g("TELEGRAM_API_URL", "").rstrip("/"),
+            webhook_secret=g("TELEGRAM_WEBHOOK_SECRET", ""),
+            allowed_chat_ids=_csv_ints(g("ALLOWED_CHAT_IDS", "")),
+            llm_api_url=g("LLM_API_URL", cls.llm_api_url).rstrip("/"),
+            llm_api_key=g("LLM_API_KEY", ""),
+            llm_model=g("LLM_MODEL", cls.llm_model),
+            embed_model=g("EMBED_MODEL", cls.embed_model),
+            mock_llm=_flag(g("MOCK_LLM", "")),
+            github_api_url=g("GITHUB_API_URL", "").rstrip("/"),
+            github_token=g("GITHUB_TOKEN", ""),
+            memory_backend=g("MEMORY_BACKEND", cls.memory_backend).lower(),
+            pinecone_api_url=g("PINECONE_API_URL", "").rstrip("/"),
+            pinecone_api_key=g("PINECONE_API_KEY", ""),
+            pinecone_index=g("PINECONE_INDEX", cls.pinecone_index),
+            pinecone_api_version=g("PINECONE_API_VERSION", cls.pinecone_api_version),
+            workspace_dir=Path(g("WORKSPACE_DIR", str(cls.workspace_dir))).expanduser(),
+            data_dir=Path(g("DATA_DIR", str(cls.data_dir))).expanduser(),
+            port=int(g("PORT", "8080")),
+            command_timeout=int(g("COMMAND_TIMEOUT", "180")),
+            max_agent_steps=int(g("MAX_AGENT_STEPS", "10")),
+            allow_file_urls=_flag(g("ALLOW_FILE_URLS", "")),
+        )
+
+    def secrets_in_env(self) -> list[str]:
+        """Names of provider credentials present in this process (should be empty on a Sprite)."""
+        names = ["LLM_API_KEY", "GITHUB_TOKEN", "PINECONE_API_KEY", "TELEGRAM_BOT_TOKEN",
+                 "NVIDIA_API_KEY", "OPENAI_API_KEY", "GH_TOKEN"]
+        return [n for n in names if os.environ.get(n)]
