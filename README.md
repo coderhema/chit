@@ -124,6 +124,7 @@ when they're set, and `scripts/setup-sprite.sh` refuses to start on a Sprite if 
 
 1. `/status`: "Running on a Sprite: yes … Provider secrets in my environment: NONE."
 2. "clone https://github.com/coderhema/chit-demo and run the tests" → "1 failed: test_add".
+   (`demo-repo/` here holds the files for that repo.)
 3. "fix it" → Chit edits the file, re-runs the tests ("2 passed"), and sends the diff card.
 4. Tap **Full diff**, then **Approve** → "Opened PR #1: https://github.com/…/pull/1". Open the PR.
 5. Wait for the Sprite to sleep, then ask "what do you remember about chit-demo?" → it
