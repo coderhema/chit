@@ -41,6 +41,14 @@ class Config:
     telegram_api_url: str = ""
     webhook_secret: str = ""
     allowed_chat_ids: frozenset[int] = field(default_factory=frozenset)
+    owner_chat_id: int | None = None
+
+    # Guest mode: anyone can try the bundled demo/, but cannot open a real PR
+    guest_mode: bool = False
+    guest_daily_limit: int = 3
+    guest_global_daily_limit: int = 30
+    guest_repo_url: str = "https://github.com/coderhema/chit"
+    guest_subdir: str = "demo"
 
     # LLM: NVIDIA NIM, OpenAI-compatible (Custom API connector, Bearer header)
     llm_api_url: str = "https://integrate.api.nvidia.com/v1"
@@ -76,6 +84,12 @@ class Config:
             telegram_api_url=g("TELEGRAM_API_URL", "").rstrip("/"),
             webhook_secret=g("TELEGRAM_WEBHOOK_SECRET", ""),
             allowed_chat_ids=_csv_ints(g("ALLOWED_CHAT_IDS", "")),
+            owner_chat_id=int(g("OWNER_CHAT_ID")) if g("OWNER_CHAT_ID", "").strip() else None,
+            guest_mode=_flag(g("GUEST_MODE", "")),
+            guest_daily_limit=int(g("GUEST_DAILY_LIMIT", "3")),
+            guest_global_daily_limit=int(g("GUEST_GLOBAL_DAILY_LIMIT", "30")),
+            guest_repo_url=g("GUEST_REPO_URL", cls.guest_repo_url).rstrip("/"),
+            guest_subdir=g("GUEST_SUBDIR", cls.guest_subdir).strip("/") or "demo",
             llm_api_url=g("LLM_API_URL", cls.llm_api_url).rstrip("/"),
             llm_api_key=g("LLM_API_KEY", ""),
             llm_model=g("LLM_MODEL", cls.llm_model),

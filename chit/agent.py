@@ -71,10 +71,12 @@ class Agent:
             except Exception as exc:
                 log.warning("remember failed for %s: %s", repo, exc)
 
-    def handle(self, chat_id: int, text: str, on_tool=None) -> str:
+    def handle(self, chat_id: int, text: str, on_tool=None, extra_system: str = "") -> str:
         history = self.history.setdefault(chat_id, [])
         history.append({"role": "user", "content": text})
         system = SYSTEM_PROMPT
+        if extra_system:
+            system += "\n\n" + extra_system
         notes = self._notes_block(chat_id, text)
         if notes:
             system += "\n\n" + notes

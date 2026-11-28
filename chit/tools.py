@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from .clients import GitHub
 from .memory import Memory
+from .policy import GuestPolicy
 from .workspace import Workspace, WorkspaceError
 
 
@@ -33,6 +34,8 @@ class Proposal:
     title: str
     body: str
     stat: str
+    chat_id: int = 0
+    simulate: bool = False
 
 
 @dataclass
@@ -40,6 +43,8 @@ class Toolbox:
     workspace: Workspace
     memory: Memory
     github: GitHub | None
+    policy: GuestPolicy | None = None
+    chat_id: int = 0
     proposals: dict[str, Proposal] = field(default_factory=dict)
     new_proposals: list[Proposal] = field(default_factory=list)
     touched_repos: list[str] = field(default_factory=list)
@@ -70,7 +75,7 @@ class Toolbox:
             "propose_changes", "When edits are done and tested, send the owner a diff card. "
             "Approve opens a GitHub PR; Reject discards the changes. This is the only way to "
             "open a PR.", {"repo": S, "title": S, "body": S}, ["repo", "title", "body"]))
-        if self.github:
+        if self.github and self.policy is None:
             specs.append(_schema("create_issue", "Open a GitHub issue (only when the owner asks). "
                                  "repo_slug is owner/name.",
                                  {"repo_slug": S, "title": S, "body": S},
@@ -84,10 +89,11 @@ class Toolbox:
             "list_repos": lambda: "\n".join(ws.list_repos()) or "No repos cloned yet.",
             "list_files": lambda repo, path=".": ws.list_files(repo, path),
             "read_file": lambda repo, path: ws.read_file(repo, path),
-            "search_code": lambda repo, pattern: ws.search(repo, pattern),
+            "search_code": lambda repo, pattern, path=None, _subdir=None:
+                ws.search(repo, pattern, subdir=_subdir),
             "write_file": lambda repo, path, content: ws.write_file(repo, path, content),
-            "run_command": lambda repo, command, timeout_seconds=None:
-                ws.run(repo, command, timeout_seconds),
+            "run_command": lambda repo, command, timeout_seconds=None, _subdir=None:
+                ws.run(repo, command, timeout_seconds, subdir=_subdir),
             "show_diff": lambda repo: ws.diff(repo),
             "remember": lambda project, note: mem.remember(project, note),
             "recall": lambda project, query:
@@ -100,10 +106,14 @@ class Toolbox:
         stat = self.workspace.diff_stat(repo)
         if not stat:
             return "Error: there are no changes to propose."
-        proposal = Proposal(secrets.token_hex(4), repo, title, body, stat)
+        proposal = Proposal(secrets.token_hex(4), repo, title, body, stat,
+                            chat_id=self.chat_id, simulate=self.policy is not None)
         self.proposals[proposal.id] = proposal
         self.new_proposals.append(proposal)
-        return ("Diff card sent to the owner. Nothing is published until they tap Approve. "
+        if proposal.simulate:
+            return ("Diff card sent. Approve will show a simulated PR — nothing is pushed. "
+                    "Tell them briefly what changed.")
+        return ("Diff card sent. Nothing is published until you tap Approve. "
                 "Tell them briefly what changed.")
 
     def _create_issue(self, repo_slug: str, title: str, body: str) -> str:
@@ -116,6 +126,12 @@ class Toolbox:
         proposal = self.proposals.pop(proposal_id, None)
         if proposal is None:
             return "That proposal is gone (already handled or expired)."
+        if proposal.simulate or self.policy is not None:
+            diff = self.workspace.diff(proposal.repo)
+            return (
+                "Simulated PR (nothing was pushed or opened on GitHub).\n\n"
+                f"{proposal.title}\n\n{diff}"
+            )
         if not self.github:
             self.proposals[proposal_id] = proposal
             return "GitHub connector is not configured (set GITHUB_API_URL), so no PR was opened."
@@ -142,10 +158,14 @@ class Toolbox:
 
     def call(self, name: str, arguments: str | dict) -> str:
         handler = self._handlers().get(name)
-        if handler is None or (name == "create_issue" and not self.github):
+        if handler is None or (name == "create_issue" and (not self.github or self.policy)):
             return f"Unknown or unavailable tool: {name}"
         try:
             args = json.loads(arguments or "{}") if isinstance(arguments, str) else arguments
+            if self.policy:
+                err = self.policy.check_and_rewrite(name, args)
+                if err:
+                    return err
             repo = args.get("repo")
             if isinstance(repo, str) and repo not in self.touched_repos:
                 self.touched_repos.append(repo)

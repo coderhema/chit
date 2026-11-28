@@ -12,22 +12,38 @@ from . import sprite
 from .agent import Agent, MockLLM
 from .clients import LLM, GitHub, Pinecone, Telegram
 from .config import Config
+from .limits import GuestLimits
 from .memory import LocalMemory, Memory, NoMemory, PineconeMemory
+from .policy import GuestPolicy
 from .tools import Toolbox
 from .workspace import Workspace
 
 log = logging.getLogger(__name__)
 
-HELP = """Chit: your coding agent on a Fly.io Sprite.
+OWNER_HELP = """Chit: your coding agent on a Fly.io Sprite.
 
-Try:
-- clone https://github.com/<you>/<repo> and run the tests
-- where is the config loaded in <repo>?
+You have full access. Try:
+- clone https://github.com/coderhema/chit and run the tests in demo/
 - fix the failing test
-- what do you remember about <repo>?
+- what do you remember about that repo?
 
-When I change code you get a diff card: Approve opens a PR, Reject throws it away.
+When I change code you get a diff card: Approve opens a real PR, Reject throws it away.
 Commands: /status /repos /reset /help"""
+
+GUEST_HELP = """Chit: a coding agent on a Fly.io Sprite.
+
+You're in guest mode, so we stay in the demo/ folder of coderhema/chit.
+Say "run the demo tests and fix what's failing" — I'll run them, propose a fix,
+and send you a diff card. Approve shows a simulated PR (nothing is pushed).
+
+You get a few tries per day. Commands: /help /status /reset"""
+
+GUEST_SYSTEM = """You are talking to a guest, not the owner. Strict limits:
+- You may only use the cloned coderhema/chit repo, and only files under demo/.
+- The only command you may run is python3 -m unittest (in demo/).
+- Do not clone other repos, open issues, or change settings.
+- Call propose_changes when the fix is ready. Approve will simulate a PR; nothing is pushed.
+- Keep replies to a few short lines."""
 
 APPROVE, REJECT, DIFF = "ap", "rj", "df"
 
@@ -83,8 +99,11 @@ class App:
     messenger: Messenger
     memory: Memory
     github_enabled: bool
+    limits: GuestLimits | None = None
+    _llm: object | None = None
     _seen: set[int] = field(default_factory=set)
     _locks: dict[int, threading.Lock] = field(default_factory=dict)
+    _guests: dict[int, Agent] = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, cfg: Config, messenger: Messenger | None = None) -> "App":
@@ -93,10 +112,13 @@ class App:
         memory = build_memory(cfg, llm)
         github = GitHub(cfg.github_api_url, cfg.github_token) if cfg.github_api_url else None
         workspace = Workspace(cfg.workspace_dir, cfg.allow_file_urls, cfg.command_timeout)
-        agent = Agent(llm or MockLLM(), Toolbox(workspace, memory, github), cfg.max_agent_steps)
+        model = llm or MockLLM()
+        agent = Agent(model, Toolbox(workspace, memory, github), cfg.max_agent_steps)
         if messenger is None:
             messenger = Telegram(cfg.telegram_api_url) if cfg.telegram_api_url else ConsoleMessenger()
-        return cls(cfg, agent, messenger, memory, github is not None)
+        limits = GuestLimits(cfg.data_dir / "guest_limits.json",
+                             cfg.guest_daily_limit, cfg.guest_global_daily_limit)
+        return cls(cfg, agent, messenger, memory, github is not None, limits, model)
 
     # --- status --------------------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -108,6 +130,7 @@ class App:
             "telegram": bool(self.cfg.telegram_api_url),
             "repos": self.agent.toolbox.workspace.list_repos(),
             "provider_secrets_in_env": self.cfg.secrets_in_env(),
+            "guest_mode": self.cfg.guest_mode,
         }
 
     def status_text(self) -> str:
@@ -125,8 +148,37 @@ class App:
         return "\n".join(lines)
 
     # --- updates -------------------------------------------------------------
+    def is_owner(self, chat_id: int) -> bool:
+        if self.cfg.owner_chat_id is not None and chat_id == self.cfg.owner_chat_id:
+            return True
+        return chat_id in self.cfg.allowed_chat_ids
+
+    def role(self, chat_id: int) -> str:
+        """'owner', 'guest', or 'none' (rejected)."""
+        if self.is_owner(chat_id):
+            return "owner"
+        if self.cfg.guest_mode:
+            return "guest"
+        if not self.cfg.owner_chat_id and not self.cfg.allowed_chat_ids:
+            return "owner"  # open access, same as before guest mode existed
+        return "none"
+
     def authorized(self, chat_id: int) -> bool:
-        return not self.cfg.allowed_chat_ids or chat_id in self.cfg.allowed_chat_ids
+        return self.role(chat_id) != "none"
+
+    def _agent_for(self, chat_id: int) -> Agent:
+        if self.role(chat_id) != "guest":
+            self.agent.toolbox.chat_id = chat_id
+            return self.agent
+        if chat_id not in self._guests:
+            cfg = self.cfg
+            policy = GuestPolicy(cfg.guest_repo_url, cfg.guest_subdir, cfg.allow_file_urls)
+            workspace = Workspace(cfg.workspace_dir / "guests" / str(chat_id),
+                                  cfg.allow_file_urls, cfg.command_timeout)
+            memory = LocalMemory(cfg.data_dir / "guests" / f"{chat_id}.json")
+            box = Toolbox(workspace, memory, github=None, policy=policy, chat_id=chat_id)
+            self._guests[chat_id] = Agent(self._llm or MockLLM(), box, cfg.max_agent_steps)
+        return self._guests[chat_id]
 
     def handle_update(self, update: dict) -> None:
         """Process one Telegram update (message or button press) synchronously."""
@@ -145,7 +197,7 @@ class App:
             return
         if not self.authorized(chat_id):
             self.messenger.send_message(
-                chat_id, f"Not authorized. Add {chat_id} to ALLOWED_CHAT_IDS to use this bot.")
+                chat_id, f"Not authorized. This bot is private. Your chat id is {chat_id}.")
             return
 
         lock = self._locks.setdefault(chat_id, threading.Lock())
@@ -154,7 +206,7 @@ class App:
             self._send_new_cards(chat_id)
 
     def _send_new_cards(self, chat_id: int) -> None:
-        toolbox = self.agent.toolbox
+        toolbox = self._agent_for(chat_id).toolbox
         while toolbox.new_proposals:
             p = toolbox.new_proposals.pop(0)
             text = f"Review: {p.title}\nRepo: {p.repo}\n\n{p.stat}"
@@ -169,14 +221,18 @@ class App:
         if chat_id is None or not self.authorized(chat_id):
             self.messenger.answer_callback(callback_id, "Not authorized.")
             return
-        toolbox = self.agent.toolbox
-        handlers = {APPROVE: ("Opening PR...", toolbox.approve),
-                    REJECT: ("Discarding...", toolbox.reject),
-                    DIFF: ("", toolbox.full_diff)}
-        if action not in handlers:
+        toolbox = self._agent_for(chat_id).toolbox
+        proposal = toolbox.proposals.get(proposal_id)
+        if proposal and proposal.chat_id and proposal.chat_id != chat_id:
+            self.messenger.answer_callback(callback_id, "That card isn't yours.")
+            return
+        ack = {APPROVE: "Simulating PR..." if self.role(chat_id) == "guest" else "Opening PR...",
+               REJECT: "Discarding...", DIFF: ""}.get(action)
+        if ack is None:
             self.messenger.answer_callback(callback_id, "Unknown action.")
             return
-        ack, handler = handlers[action]
+        handlers = {APPROVE: toolbox.approve, REJECT: toolbox.reject, DIFF: toolbox.full_diff}
+        handler = handlers[action]
         self.messenger.answer_callback(callback_id, ack)
         lock = self._locks.setdefault(chat_id, threading.Lock())
         with lock, sprite.hold(f"chat-{chat_id}"):
@@ -188,16 +244,36 @@ class App:
             self.messenger.send_message(chat_id, result)
 
     def _respond(self, chat_id: int, text: str) -> str:
+        role = self.role(chat_id)
+        agent = self._agent_for(chat_id)
         cmd = text.split()[0].split("@")[0].lower()
         if cmd in {"/start", "/help"}:
-            return HELP + f"\n\nYour chat id: {chat_id}"
+            help_text = OWNER_HELP if role == "owner" else GUEST_HELP
+            if role == "guest" and self.limits:
+                left, _ = self.limits.remaining(chat_id)
+                help_text += f"\nTries left today: {left}."
+            return help_text + f"\n\nYour chat id: {chat_id}"
         if cmd == "/status":
+            if role == "guest":
+                left, _ = self.limits.remaining(chat_id) if self.limits else (0, 0)
+                return (f"Guest mode: you can try the {self.cfg.guest_subdir}/ folder "
+                        f"of {self.cfg.guest_repo_url}.\n"
+                        f"Tries left today: {left}.\n"
+                        "Approve shows a simulated PR — nothing is pushed.")
             return self.status_text()
         if cmd == "/repos":
-            return "\n".join(self.agent.toolbox.workspace.list_repos()) or "No repos cloned yet."
+            if role == "guest":
+                names = agent.toolbox.workspace.list_repos()
+                return "\n".join(names) or "The demo repo isn't cloned yet. Ask me to run the demo tests."
+            return "\n".join(agent.toolbox.workspace.list_repos()) or "No repos cloned yet."
         if cmd == "/reset":
-            self.agent.reset(chat_id)
+            agent.reset(chat_id)
             return "Conversation cleared (project memory kept)."
+        if role == "guest" and self.limits:
+            reason = self.limits.deny_reason(chat_id)
+            if reason:
+                return reason
+            self.limits.consume(chat_id)
         try:
             self.messenger.send_typing(chat_id)
         except Exception:  # typing indicator is best-effort
@@ -209,8 +285,9 @@ class App:
             except Exception:
                 pass
 
+        extra = GUEST_SYSTEM if role == "guest" else ""
         try:
-            return self.agent.handle(chat_id, text, on_tool)
+            return agent.handle(chat_id, text, on_tool, extra_system=extra)
         except Exception as exc:
             log.exception("agent failed")
             return f"Something went wrong: {exc}"

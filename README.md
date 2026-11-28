@@ -14,6 +14,30 @@ plain lines so it works on mobile data.
 Built for [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/) by someone who writes code
 from a phone and a Chromebook.
 
+## Try it
+
+Message [@chit_your_bot](https://t.me/chit_your_bot) on Telegram.
+
+If you're the owner, you get full access: any public repo, and Approve opens a real GitHub PR.
+
+Anyone else is in **guest mode**. You can try the bundled `demo/` folder of this repo: Chit runs
+the tests, proposes a fix, and sends a diff card. Approve shows a **simulated PR** (nothing is
+pushed). Guests get a few tries per day.
+
+## Guest mode
+
+Set `GUEST_MODE=on` and `OWNER_CHAT_ID` to the owner's Telegram chat id (see `.env.example`).
+
+| | Owner | Guest |
+| --- | --- | --- |
+| Repos | Any public GitHub repo | Only `coderhema/chit`, and only the `demo/` folder |
+| Shell | Commands and tests in the cloned repo | Only `python3 -m unittest` in `demo/` |
+| Approve | Opens a real GitHub PR | Shows a simulated PR with the diff; nothing is pushed |
+| Memory | Owner project notes | Isolated per guest chat |
+| Rate limit | None | `GUEST_DAILY_LIMIT` (default 3) per chat and `GUEST_GLOBAL_DAILY_LIMIT` (default 30) per day |
+
+Turn `GUEST_MODE=off` to make the bot private again (owner only).
+
 ## Why a Sprite
 
 - **A real computer that sleeps.** Chit runs `git clone`, `pytest` and `npm test` on its

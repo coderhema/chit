@@ -105,14 +105,15 @@ class Workspace:
         target.write_text(content)
         return f"Wrote {len(content)} chars to {path}"
 
-    def search(self, repo: str, pattern: str, limit: int = 60) -> str:
+    def search(self, repo: str, pattern: str, limit: int = 60, subdir: str | None = None) -> str:
         base = self.repo_dir(repo)
+        start = self._safe_path(repo, subdir) if subdir else base
         try:
             rx = re.compile(pattern, re.I)
         except re.error:
             rx = re.compile(re.escape(pattern), re.I)
         hits: list[str] = []
-        for f in self._walk(base):
+        for f in self._walk(start):
             try:
                 for i, line in enumerate(f.read_text(errors="ignore").splitlines(), 1):
                     if rx.search(line):
@@ -124,8 +125,13 @@ class Workspace:
         return "\n".join(hits) or "No matches."
 
     # --- commands ----------------------------------------------------------
-    def run(self, repo: str, command: str, timeout: int | None = None) -> str:
+    def run(self, repo: str, command: str, timeout: int | None = None,
+            subdir: str | None = None) -> str:
         cwd = self.repo_dir(repo)
+        if subdir:
+            cwd = self._safe_path(repo, subdir)
+            if not cwd.is_dir():
+                raise WorkspaceError(f"{subdir} is not a directory in {repo}.")
         env = {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)}
         try:
             out = subprocess.run(command, shell=True, cwd=cwd, env=env, capture_output=True,
