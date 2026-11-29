@@ -13,11 +13,14 @@ DEFAULT_COMMANDS = [
     {"command": "status", "description": "How Chit is doing right now"},
     {"command": "repos", "description": "Repos cloned onto the Sprite"},
     {"command": "diff", "description": "Open your latest code diff"},
+    {"command": "remember", "description": "Save a note about you for later"},
+    {"command": "recall", "description": "Find your saved notes by meaning"},
     {"command": "reset", "description": "Clear the conversation (keeps project notes)"},
 ]
 
 # Extra commands the owner can use; set with a chat-specific scope.
 OWNER_EXTRA_COMMANDS = [
+    {"command": "read", "description": "Fetch a link and summarize it"},
     {"command": "model", "description": "Choose the chat model"},
     {"command": "stickers", "description": "Turn reply stickers on or off"},
 ]

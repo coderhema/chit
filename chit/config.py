@@ -64,11 +64,20 @@ class Config:
     github_token: str = ""
 
     # Memory
-    memory_backend: str = "local"  # pinecone | local | off
+    memory_backend: str = "auto"  # auto (Pinecone when connected, else local) | pinecone | local | off
     pinecone_api_url: str = ""
     pinecone_api_key: str = ""
     pinecone_index: str = "chit"
     pinecone_api_version: str = "2025-04"
+
+    # TypeSafe AI Jev (TypeSafeAI connector): calibrated risk check on diff cards
+    typesafe_api_url: str = ""
+    typesafe_api_key: str = ""
+    jev_model: str = "jev-latest"
+
+    # Apify (Apify connector): /read <url> fetches a page with the RAG Web Browser Actor
+    apify_api_url: str = ""
+    apify_api_key: str = ""
 
     # Runtime
     workspace_dir: Path = Path.home() / "chit-workspace"
@@ -112,6 +121,11 @@ class Config:
             pinecone_api_key=g("PINECONE_API_KEY", ""),
             pinecone_index=g("PINECONE_INDEX", cls.pinecone_index),
             pinecone_api_version=g("PINECONE_API_VERSION", cls.pinecone_api_version),
+            typesafe_api_url=g("TYPESAFE_API_URL", "").rstrip("/"),
+            typesafe_api_key=g("TYPESAFE_API_KEY", ""),
+            jev_model=g("JEV_MODEL", cls.jev_model).strip() or cls.jev_model,
+            apify_api_url=g("APIFY_API_URL", "").rstrip("/"),
+            apify_api_key=g("APIFY_API_KEY", ""),
             workspace_dir=Path(g("WORKSPACE_DIR", str(cls.workspace_dir))).expanduser(),
             data_dir=Path(g("DATA_DIR", str(cls.data_dir))).expanduser(),
             port=int(g("PORT", "8080")),
@@ -130,7 +144,8 @@ class Config:
     @staticmethod
     def secret_names() -> list[str]:
         return ["LLM_API_KEY", "GITHUB_TOKEN", "PINECONE_API_KEY", "TELEGRAM_BOT_TOKEN",
-                "NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY", "OPENAI_API_KEY", "GH_TOKEN"]
+                "NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY", "OPENAI_API_KEY", "GH_TOKEN",
+                "TYPESAFE_API_KEY", "APIFY_API_KEY", "APIFY_TOKEN"]
 
     def secrets_in_env(self) -> list[str]:
         """Names of provider credentials present in this process (should be empty on a Sprite)."""

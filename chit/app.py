@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 import logging
@@ -12,13 +13,15 @@ from typing import Any, Protocol
 from . import sprite
 from .agent import Agent, MockLLM
 from .bot_menu import register_bot_menu
-from .clients import LLM, GitHub, Pinecone, Telegram
+from .clients import LLM, Apify, GitHub, Jev, Pinecone, Telegram
 from .config import Config
 from .diffstore import DiffStore
+from .jev_review import review_diff
 from .initdata import InitDataError, validate_init_data
 from .limits import GuestLimits
-from .memory import LocalMemory, Memory, NoMemory, PineconeMemory
+from .memory import LocalMemory, Memory, NoMemory, PineconeMemory, personal_project
 from .policy import GuestPolicy
+from .reader import find_url, read_and_summarize
 from .stickers import (REACTION_EMOJI, StickerPolicy, classify_reply, classify_user,
                        is_plain_chat, load_pack, pack_meta)
 from .tools import Toolbox
@@ -70,7 +73,9 @@ You have full access. Try:
 - what do you remember about that repo?
 
 When I change code you get a diff card: Approve opens a real PR, Reject throws it away.
-Commands: /status /repos /diff /reset /model /stickers /help"""
+Save things about you with /remember <note>, find them later with /recall <question>.
+Send /read <url> and I'll fetch the page and summarize it.
+Commands: /status /repos /diff /remember /recall /read /reset /model /stickers /help"""
 
 GUEST_HELP = """Chit: a coding agent on a Fly.io Sprite.
 
@@ -78,7 +83,7 @@ You're in guest mode, so we stay in the demo/ folder of coderhema/chit.
 Say "run the demo tests and fix what's failing" — I'll run them, propose a fix,
 and send you a diff card. Approve shows a simulated PR (nothing is pushed).
 
-You get a few tries per day. Commands: /help /status /repos /diff /reset"""
+You get a few tries per day. Commands: /help /status /repos /diff /remember /recall /reset"""
 
 GUEST_SYSTEM = """You are talking to a guest, not the owner. Strict limits:
 - You may only use the cloned coderhema/chit repo, and only files under demo/.
@@ -170,14 +175,42 @@ class ConsoleMessenger:
         self.reactions.append((chat_id, message_id, emoji))
 
 
+def with_discovered_connectors(cfg: Config) -> Config:
+    """Fill in Pinecone / TypeSafeAI / Apify gateway URLs from the Sprite's connector
+    list when .env leaves them empty, so adding a connector in the dashboard is enough."""
+    wanted = {"pinecone": "pinecone_api_url", "typesafe": "typesafe_api_url",
+              "apify": "apify_api_url"}
+    missing = tuple(p for p, f in wanted.items() if not getattr(cfg, f))
+    if not missing or cfg.mock_llm:
+        return cfg
+    found = sprite.discover_connectors(missing)
+    if found:
+        log.info("discovered connectors: %s", ", ".join(sorted(found)))
+    return dataclasses.replace(cfg, **{wanted[p]: url for p, url in found.items()})
+
+
 def build_memory(cfg: Config, llm: LLM | None) -> Memory:
-    if cfg.memory_backend == "pinecone" and cfg.pinecone_api_url and llm is not None:
-        pc = Pinecone(cfg.pinecone_api_url, cfg.pinecone_index, cfg.pinecone_api_version,
-                      cfg.pinecone_api_key)
-        return PineconeMemory(pc, llm)
+    local = LocalMemory(cfg.data_dir / "memory.json")
     if cfg.memory_backend == "off":
         return NoMemory()
-    return LocalMemory(cfg.data_dir / "memory.json")
+    if (cfg.memory_backend in {"pinecone", "auto"} and cfg.pinecone_api_url
+            and llm is not None):
+        pc = Pinecone(cfg.pinecone_api_url, cfg.pinecone_index, cfg.pinecone_api_version,
+                      cfg.pinecone_api_key)
+        return PineconeMemory(pc, llm, fallback=local)
+    return local
+
+
+def build_jev(cfg: Config) -> Jev | None:
+    if not cfg.typesafe_api_url or cfg.mock_llm:
+        return None
+    return Jev(cfg.typesafe_api_url, cfg.jev_model, cfg.typesafe_api_key)
+
+
+def build_apify(cfg: Config) -> Apify | None:
+    if not cfg.apify_api_url or cfg.mock_llm:
+        return None
+    return Apify(cfg.apify_api_url, cfg.apify_api_key)
 
 
 @dataclass
@@ -196,9 +229,12 @@ class App:
     _seen: set[int] = field(default_factory=set)
     _locks: dict[int, threading.Lock] = field(default_factory=dict)
     _guests: dict[int, Agent] = field(default_factory=dict)
+    jev: Any = None
+    apify: Any = None
 
     @classmethod
     def from_config(cls, cfg: Config, messenger: Messenger | None = None) -> "App":
+        cfg = with_discovered_connectors(cfg)
         llm = None if cfg.mock_llm else LLM(cfg.llm_api_url, cfg.llm_model, cfg.embed_model,
                                             cfg.llm_api_key)
         memory = build_memory(cfg, llm)
@@ -217,6 +253,8 @@ class App:
                   sticker_ids=load_pack(), sticker_policy=StickerPolicy(enabled=enabled),
                   diffs=DiffStore(cfg.data_dir / "diffs.json"))
         app._guest_llm = model
+        app.jev = build_jev(cfg)
+        app.apify = build_apify(cfg)
         # Owner uses a persisted choice; guests always stay on the env/default model.
         if llm is not None:
             saved = _read_json(cfg.data_dir / "settings.json").get("llm_model")
@@ -228,6 +266,24 @@ class App:
         except Exception:
             log.exception("failed to register Telegram command menu")
         return app
+
+    def refresh_connectors(self) -> None:
+        """Pick up Pinecone / TypeSafeAI / Apify connectors added after startup."""
+        if self.jev is not None and self.apify is not None and self.memory.name == "pinecone":
+            return
+        cfg = with_discovered_connectors(self.cfg)
+        if cfg == self.cfg:
+            return
+        self.cfg = cfg
+        if self.jev is None:
+            self.jev = build_jev(cfg)
+        if self.apify is None:
+            self.apify = build_apify(cfg)
+        if self.memory.name != "pinecone" and isinstance(self._guest_llm, LLM):
+            memory = build_memory(cfg, self._guest_llm)
+            if memory.name == "pinecone":
+                self.memory = memory
+                self.agent.toolbox.memory = memory
 
     # --- status --------------------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -242,6 +298,8 @@ class App:
             "provider_secrets_in_env": self.cfg.secrets_in_env(),
             "guest_mode": self.cfg.guest_mode,
             "stickers": self.sticker_policy.enabled,
+            "jev": self.jev is not None,
+            "apify": self.apify is not None,
         }
 
     def status_text(self) -> str:
@@ -252,6 +310,8 @@ class App:
             f"LLM: {s['model']}" + (" (mock)" if self.cfg.mock_llm else ""),
             f"Memory: {s['memory']}",
             f"GitHub connector: {'on' if s['github'] else 'off'}",
+            f"Jev diff check (TypeSafe AI): {'on' if s['jev'] else 'off'}",
+            f"Page reader (Apify): {'on' if s['apify'] else 'off'}",
             f"Repos on disk: {', '.join(s['repos']) or 'none'}",
             "Provider secrets in my environment: "
             + (", ".join(secrets) if secrets else "NONE — all calls go through Sprites connectors"),
@@ -414,16 +474,27 @@ class App:
         while toolbox.new_proposals:
             p = toolbox.new_proposals.pop(0)
             text = f"Review: {p.title}\nRepo: {p.repo}\n\n{p.stat}"
-            self._maybe_sticker(chat_id, classify_reply("", text, "card"))
-            buttons: list[tuple] = [
-                ("Approve", f"{APPROVE}:{p.id}"), ("Reject", f"{REJECT}:{p.id}"),
-                ("Full diff", f"{DIFF}:{p.id}")]
-            if self.cfg.public_url and self.diffs is not None:
+            patch = None
+            if self.jev is not None:
                 try:
                     patch = toolbox.workspace.patch(p.repo)
                 except Exception:
                     log.exception("could not snapshot patch for %s", p.id)
                     patch = ""
+                review = review_diff(self.jev, p.title, p.body, p.stat, patch)
+                if review:
+                    text += "\n\n" + review
+            self._maybe_sticker(chat_id, classify_reply("", text, "card"))
+            buttons: list[tuple] = [
+                ("Approve", f"{APPROVE}:{p.id}"), ("Reject", f"{REJECT}:{p.id}"),
+                ("Full diff", f"{DIFF}:{p.id}")]
+            if self.cfg.public_url and self.diffs is not None:
+                if patch is None:
+                    try:
+                        patch = toolbox.workspace.patch(p.repo)
+                    except Exception:
+                        log.exception("could not snapshot patch for %s", p.id)
+                        patch = ""
                 rec = self.diffs.put(
                     chat_id=chat_id, proposal_id=p.id, repo=p.repo, title=p.title,
                     body=p.body, stat=p.stat, diff=patch, simulate=p.simulate)
@@ -514,6 +585,7 @@ class App:
                          f"of {self.cfg.guest_repo_url}.\n"
                          f"Tries left today: {left}.\n"
                          "Approve shows a simulated PR — nothing is pushed."), "status")
+            self.refresh_connectors()
             return self.status_text(), "status"
         if cmd == "/repos":
             if role == "guest":
@@ -537,6 +609,14 @@ class App:
             return (f"Stickers are {state}. /stickers on or /stickers off.\nAdd the pack: {link}", "stickers")
         if cmd == "/diff":
             return self._latest_diff_reply(chat_id)
+        if cmd == "/remember":
+            return self._remember_cmd(chat_id, agent, text), "memory"
+        if cmd == "/recall":
+            return self._recall_cmd(chat_id, agent, text), "memory"
+        if cmd == "/read":
+            if role != "owner":
+                return "That's an owner-only command.", "read"
+            return self._read_cmd(text), "read"
         if cmd == "/model":
             if role != "owner":
                 return "That's an owner-only command. Guests always use the default model.", "model"
@@ -573,6 +653,51 @@ class App:
         except Exception as exc:
             log.exception("agent failed")
             return f"Something went wrong: {exc}", "error"
+
+    # --- personal memory (/remember, /recall) and the page reader (/read) ---
+    @staticmethod
+    def _arg(text: str) -> str:
+        parts = text.split(maxsplit=1)
+        return parts[1].strip() if len(parts) > 1 else ""
+
+    def _remember_cmd(self, chat_id: int, agent: Agent, text: str) -> str:
+        note = self._arg(text)
+        if not note:
+            return "Send /remember followed by the note, e.g. /remember I deploy on Fridays."
+        try:
+            agent.toolbox.memory.remember(personal_project(chat_id), note[:500])
+        except Exception as exc:
+            log.exception("remember failed")
+            return f"Couldn't save that: {exc}"
+        where = "Pinecone" if agent.toolbox.memory.name == "pinecone" else "the Sprite's disk"
+        return f"Saved to {where}. Ask me later with /recall."
+
+    def _recall_cmd(self, chat_id: int, agent: Agent, text: str) -> str:
+        query = self._arg(text) or "notes about me"
+        try:
+            notes = agent.toolbox.memory.recall(personal_project(chat_id), query, 5)
+        except Exception as exc:
+            log.exception("recall failed")
+            return f"Couldn't search memory: {exc}"
+        if not notes:
+            return "Nothing saved yet. Try /remember <note>."
+        how = "closest by meaning (Pinecone)" if agent.toolbox.memory.name == "pinecone" \
+            else "best keyword matches"
+        return f"From your notes, {how}:\n" + "\n".join(f"- {n}" for n in notes)
+
+    def _read_cmd(self, text: str) -> str:
+        url = find_url(text)
+        if not url:
+            return "Send /read followed by a link, e.g. /read https://fly.io/hacksgiving"
+        if self.apify is None:
+            return "The page reader is off: the Apify connector isn't set up (APIFY_API_URL)."
+        llm = self._llm if isinstance(self._llm, LLM) else None
+        fast = self.cfg.fast_chat_model or None
+        try:
+            return read_and_summarize(self.apify, llm, url, model=fast)
+        except Exception as exc:
+            log.exception("read failed")
+            return f"Couldn't read that page: {exc}"
 
     def miniapp_secret(self) -> tuple[str, str]:
         """(bot_token, webapp_secret_hex) used to validate initData."""

@@ -10,7 +10,7 @@ if [[ ! -f .env ]]; then
   echo "Missing $APP_DIR/.env (copy .env.example and fill in the connector URLs)." >&2
   exit 1
 fi
-if grep -Eq '^(LLM_API_KEY|GITHUB_TOKEN|PINECONE_API_KEY)=.+' .env; then
+if grep -Eq '^(LLM_API_KEY|GITHUB_TOKEN|PINECONE_API_KEY|TYPESAFE_API_KEY|APIFY_API_KEY)=.+' .env; then
   echo "Refusing to start: provider keys belong in Sprites connectors, not in .env." >&2
   exit 1
 fi

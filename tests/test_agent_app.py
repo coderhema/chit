@@ -105,6 +105,7 @@ class MemoryTest(unittest.TestCase):
 
     def test_pinecone_memory_paths(self):
         fake = FakeTransport({
+            ("GET", "/indexes"): {"indexes": [{"name": "chit"}]},
             ("POST", "/embeddings"): {"data": [{"embedding": [0.1, 0.2]}]},
             ("POST", "/indexes/chit/query"): {"matches": [{"metadata": {"note": "hi"}}]},
         })
@@ -117,7 +118,7 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(upsert[1], "https://gw/pinecone/c2/indexes/chit/vectors/upsert")
         self.assertEqual(upsert[3]["namespace"], "coderhema-demo")
         self.assertNotIn("Api-Key", upsert[2])
-        embed = fake.calls[0]
+        embed = next(c for c in fake.calls if c[1].endswith("/embeddings"))
         self.assertEqual(embed[3]["input_type"], "passage")
 
 

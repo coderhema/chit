@@ -370,6 +370,7 @@ h1 em {
   max-width: 32em;
 }
 .close a:not(.btn) { color: var(--ink); }
+.close .built-with { font-size: 0.9rem; opacity: 0.8; }
 
 /* Footer */
 .foot {

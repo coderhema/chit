@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import Protocol
 
+from .memory import personal_project
 from .tools import Toolbox
 
 log = logging.getLogger(__name__)
@@ -28,6 +30,11 @@ rejects from a diff card; you cannot open a PR any other way.
 sections and bullets, bold for key numbers, and no big tables. A short screen of text is enough."""
 
 MAX_NOTE = 220
+
+# Small talk skips the personal-memory lookup (keeps the fast path fast) unless
+# the message is plainly about something said before.
+_ASKS_MEMORY = re.compile(r"\b(remember|recall|forget|told you|last time|earlier|about me|"
+                          r"my name|do you know)\b", re.I)
 
 
 class ChatModel(Protocol):
@@ -63,6 +70,19 @@ class Agent:
                               + "\n".join(f"- {n}" for n in notes))
         return "\n\n".join(blocks)
 
+    def _personal_block(self, chat_id: int, text: str, plain: bool) -> str:
+        if plain and not _ASKS_MEMORY.search(text):
+            return ""
+        try:
+            notes = self.toolbox.memory.recall(personal_project(chat_id), text, 3)
+        except Exception as exc:
+            log.warning("personal recall failed: %s", exc)
+            return ""
+        if not notes:
+            return ""
+        return ("Notes this person saved with /remember (use them only if relevant):\n"
+                + "\n".join(f"- {n}" for n in notes))
+
     def _save_note(self, text: str, reply: str) -> None:
         for repo in self.toolbox.touched_repos:
             summary = " ".join(reply.split())[:120]
@@ -83,6 +103,9 @@ class Agent:
         notes = self._notes_block(chat_id, text)
         if notes:
             system += "\n\n" + notes
+        personal = self._personal_block(chat_id, text, plain=tools == [])
+        if personal:
+            system += "\n\n" + personal
         messages = [{"role": "system", "content": system}, *history[-12:]]
         use_tools = self.toolbox.specs() if tools is None else tools
         self.toolbox.touched_repos.clear()

@@ -118,9 +118,10 @@ class DiffCommandTest(unittest.TestCase):
 class MenuRegistrationTest(unittest.TestCase):
     def test_default_commands_are_real_handlers(self):
         names = {c["command"] for c in DEFAULT_COMMANDS}
-        self.assertEqual(names, {"help", "status", "repos", "diff", "reset"})
+        self.assertEqual(names, {"help", "status", "repos", "diff", "remember",
+                                 "recall", "reset"})
         owner = {c["command"] for c in OWNER_COMMANDS}
-        self.assertEqual(owner, names | {"model", "stickers"})
+        self.assertEqual(owner, names | {"read", "model", "stickers"})
         for item in OWNER_COMMANDS:
             self.assertTrue(item["description"])
             self.assertLessEqual(len(item["description"]), 256)

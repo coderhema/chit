@@ -227,3 +227,47 @@ class Pinecone(JsonClient):
         resp = self.request("POST", f"indexes/{self.index}/query", {
             "namespace": namespace, "vector": values, "topK": top_k, "includeMetadata": True})
         return resp.get("matches", [])
+
+
+class Jev(JsonClient):
+    """TypeSafe AI's Jev decision model (POST /v1/systemone) through the Sprites
+    TypeSafeAI connector. Jev isn't a chat model: it answers typed questions
+    (noul = yes/no probability, choice, score) about a `state`, with calibrated
+    probabilities and confidence."""
+
+    def __init__(self, base_url: str, model: str = "jev-latest", api_key: str = "",
+                 transport: Transport = urllib_transport, timeout: float = 20):
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        super().__init__(base_url, headers, transport, timeout=timeout)
+        self.model = model
+
+    def _path(self) -> str:
+        # Accept a base with or without the trailing /v1.
+        return "systemone" if self.base_url.endswith("/v1") else "v1/systemone"
+
+    def ask(self, state: Any, questions: dict[str, dict]) -> dict[str, dict]:
+        resp = self.request("POST", self._path(),
+                            {"model": self.model, "state": state, "questions": questions})
+        return (resp or {}).get("answers") or {}
+
+
+class Apify(JsonClient):
+    """Runs Apify's RAG Web Browser Actor through the Sprites Apify connector and
+    returns the page as Markdown."""
+
+    ACTOR = "apify~rag-web-browser"
+
+    def __init__(self, base_url: str, api_key: str = "",
+                 transport: Transport = urllib_transport, timeout: float = 90):
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        super().__init__(base_url, headers, transport, timeout=timeout)
+
+    def fetch_page(self, url: str) -> dict:
+        """{'url', 'title', 'markdown'} for one URL (empty markdown if nothing came back)."""
+        items = self.request(
+            "POST", f"v2/acts/{self.ACTOR}/run-sync-get-dataset-items?timeout=75&memory=1024",
+            {"query": url, "maxResults": 1, "outputFormats": ["markdown"]})
+        item = (items or [{}])[0] if isinstance(items, list) else {}
+        meta = item.get("metadata") or {}
+        return {"url": meta.get("url") or url, "title": meta.get("title") or "",
+                "markdown": item.get("markdown") or item.get("text") or ""}

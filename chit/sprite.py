@@ -73,3 +73,28 @@ def keep_awake(name: str = "chit-warm", expire: str = "20m", path: str = SOCKET_
     except OSError as exc:
         log.warning("could not refresh keep-awake hold: %s", exc)
 
+
+
+GATEWAY_LIST = "https://api.sprites.dev/v1/gateway/list"
+
+
+def discover_connectors(providers: tuple[str, ...], timeout: float = 5) -> dict[str, str]:
+    """Gateway base URL per provider for connectors this Sprite may use.
+
+    Lets a newly added connector (Pinecone, TypeSafeAI, Apify) work without
+    editing .env. Returns {} off a Sprite or on any error."""
+    if not on_sprite():
+        return {}
+    import urllib.request
+    try:
+        with urllib.request.urlopen(GATEWAY_LIST, timeout=timeout) as resp:
+            data = json.loads(resp.read())
+    except Exception as exc:
+        log.warning("gateway list failed: %s", exc)
+        return {}
+    found: dict[str, str] = {}
+    for conn in data.get("connections") or []:
+        prov, url = conn.get("provider"), conn.get("gateway_base_url")
+        if prov in providers and url and prov not in found:
+            found[prov] = url.rstrip("/")
+    return found

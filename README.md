@@ -14,6 +14,18 @@ plain lines so it works on mobile data. Telegram gets a typing indicator right a
 Built for [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/) by someone who writes code
 from a phone and a Chromebook.
 
+## Sponsor connectors
+
+Each one is a Sprites connector, so its key stays in the gateway, never on the Sprite. Chit
+finds them in the Sprite's gateway list on startup and on `/status`; if one isn't connected,
+that feature says so and everything else keeps working.
+
+| Connector | What Chit does with it |
+| --- | --- |
+| **TypeSafe AI (Jev)** | Every diff card gets a **Jev check**: one `POST /v1/systemone` call asks Jev typed questions about the diff (a `score` for risk, and yes/no `noul` probabilities for "matches the request", "adds tests" and "exposes a secret"). The card shows the numbers and Jev's confidence, and says "Look closely" when risk is high or a secret looks exposed. Jev is a decision model, not a chat model, so it gives calibrated numbers rather than prose. If Jev is slow or down, the card goes out without the check. |
+| **Pinecone** | Semantic memory. `/remember <note>` embeds the note (NVIDIA NIM `snowflake/arctic-embed-l`, 1024-d) and upserts it into the `chit` index under a namespace for that chat; `/recall <question>` finds notes by meaning. Project notes use one namespace per repo. Chit creates the index on first use if it's missing, and falls back to local notes if Pinecone fails. |
+| **Apify** | `/read <url>` (owner) runs the [RAG Web Browser](https://apify.com/apify/rag-web-browser) Actor to fetch the page as Markdown, then the fast chat model summarizes it in a few bullets. |
+
 ## Try it
 
 Message [@chit_your_bot](https://t.me/chit_your_bot) on Telegram.
@@ -78,9 +90,12 @@ Use the account's public email, or the noreply address from GitHub Settings → 
 | **GitHub** | OAuth | Issues and pull requests through the REST API. The PR is built with the Git Data API (blobs, tree, commit, ref, pull), so `git push` and git credentials aren't needed |
 | **Custom API: Telegram** | `url_path` auth, template `/bot{token}` | `sendMessage`, inline keyboards, `answerCallbackQuery`, `setWebhook` |
 | **Custom API: NVIDIA NIM** | Bearer header | OpenAI-compatible chat with tool calling, plus embeddings for memory |
-| **Pinecone** (optional) | API key | Project memory: `/indexes/<name>/vectors/upsert` and `/query`, one namespace per repo |
+| **Pinecone** | API key | `/remember` and `/recall` per chat, and project notes per repo: `/indexes/<name>/vectors/upsert` and `/query` |
+| **TypeSafeAI** | API key | Jev check on diff cards: `POST /v1/systemone` |
+| **Apify** | API token | `/read <url>`: `POST /v2/acts/apify~rag-web-browser/run-sync-get-dataset-items` |
 
-With `MEMORY_BACKEND=local`, memory is a JSON file on the Sprite's disk and Pinecone is skipped.
+`MEMORY_BACKEND=auto` (the default) uses Pinecone when its connector is present and a JSON
+file on the Sprite's disk otherwise. `local` forces the file; `off` turns memory off.
 
 ## How it works
 
@@ -107,8 +122,10 @@ Only plain Python 3 standard library: no dependencies to install on the Sprite.
 | `chit/agent.py` | Tool loop, memory at the start and end of a task |
 | `chit/tools.py` | Tools and proposals (approve / reject / full diff) |
 | `chit/workspace.py` | Repos on disk, commands, PR through the Git Data API |
-| `chit/clients.py` | Telegram, NIM, GitHub and Pinecone clients |
+| `chit/clients.py` | Telegram, NIM, GitHub, Pinecone, Jev and Apify clients |
 | `chit/memory.py` | Pinecone or local memory |
+| `chit/jev_review.py` | Jev check on diff cards (TypeSafe AI) |
+| `chit/reader.py` | `/read <url>` with Apify |
 | `chit/sprite.py` | Tasks API hold |
 
 ## Setup on a Sprite
@@ -125,8 +142,17 @@ Only plain Python 3 standard library: no dependencies to install on the Sprite.
    - **NVIDIA NIM**: Custom API. Base URL `https://integrate.api.nvidia.com`, auth method
      *header* (Bearer), token `nvapi-...` from build.nvidia.com, test URL
      `https://integrate.api.nvidia.com/v1/models`.
-   - **Pinecone** (optional): API key. Create an index called `chit` first, with dimension
-     1024 and cosine metric, to match `snowflake/arctic-embed-l`.
+   - **Pinecone**: API key from [app.pinecone.io](https://app.pinecone.io) (free Starter
+     plan). Chit creates the `chit` index (1024 dimensions, cosine, serverless aws us-east-1)
+     on first use, or run `python3 -m chit.admin pinecone-ensure-index`.
+   - **TypeSafeAI**: API key from [console.typesafe.ai](https://console.typesafe.ai).
+     Check it with `python3 -m chit.admin jev-ping`.
+   - **Apify**: API token from [console.apify.com](https://console.apify.com) → Settings →
+     API & Integrations (free plan includes monthly credit). Check it with
+     `python3 -m chit.admin apify-read https://fly.io/hacksgiving`.
+
+   These three don't need `.env` entries: Chit reads their gateway URLs from
+   `https://api.sprites.dev/v1/gateway/list`. Send `/status` after adding one.
 3. **Fill in `.env`** from `.env.example`, copying each gateway URL from its connector's
    page. Set `ALLOWED_CHAT_IDS` to your Telegram chat ID, and set `TELEGRAM_WEBHOOK_SECRET`
    to a random string (`python3 -c "import secrets; print(secrets.token_urlsafe(24))"`).

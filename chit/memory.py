@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import uuid
@@ -10,6 +11,13 @@ from pathlib import Path
 from typing import Protocol
 
 from .clients import LLM, Pinecone
+
+log = logging.getLogger(__name__)
+
+
+def personal_project(chat_id: int) -> str:
+    """Project name for one Telegram chat's personal notes (/remember, /recall)."""
+    return f"chat-{chat_id}"
 
 
 def namespace_for(project: str) -> str:
@@ -67,21 +75,59 @@ class LocalMemory:
 
 class PineconeMemory:
     """Embeds notes with the NIM embedding model and stores them in Pinecone,
-    one namespace per project."""
+    one namespace per project (or per chat for /remember). Creates the index on
+    first use if it's missing, and falls back to local notes if Pinecone fails."""
 
     name = "pinecone"
+    DIMENSION = 1024  # snowflake/arctic-embed-l
 
-    def __init__(self, pinecone: Pinecone, llm: LLM):
+    def __init__(self, pinecone: Pinecone, llm: LLM, fallback: "LocalMemory | None" = None):
         self.pinecone = pinecone
         self.llm = llm
+        self.fallback = fallback
+        self._index_ready = False
+
+    def ensure_index(self) -> None:
+        if self._index_ready:
+            return
+        listing = self.pinecone.request("GET", "indexes") or {}
+        names = {i.get("name") for i in listing.get("indexes", [])}
+        if self.pinecone.index not in names:
+            self.pinecone.request("POST", "indexes", {
+                "name": self.pinecone.index, "dimension": self.DIMENSION, "metric": "cosine",
+                "spec": {"serverless": {"cloud": "aws", "region": "us-east-1"}}})
+            for _ in range(30):  # a new serverless index is usually ready in seconds
+                desc = self.pinecone.request("GET", f"indexes/{self.pinecone.index}") or {}
+                if (desc.get("status") or {}).get("ready"):
+                    break
+                time.sleep(1)
+        self._index_ready = True
 
     def remember(self, project: str, note: str) -> str:
-        values = self.llm.embed(note, "passage")
-        self.pinecone.upsert(namespace_for(project), uuid.uuid4().hex, values,
-                             {"note": note, "project": project, "ts": int(time.time())})
+        try:
+            self.ensure_index()
+            values = self.llm.embed(note, "passage")
+            self.pinecone.upsert(namespace_for(project), uuid.uuid4().hex, values,
+                                 {"note": note, "project": project, "ts": int(time.time())})
+        except Exception:
+            if self.fallback is None:
+                raise
+            log.exception("pinecone upsert failed; saved locally instead")
+            self.fallback.remember(project, note)
+            return f"Saved to local memory for {project} (Pinecone was unavailable)."
         return f"Saved to Pinecone memory for {project}."
 
     def recall(self, project: str, query: str, top_k: int = 5) -> list[str]:
-        values = self.llm.embed(query, "query")
-        matches = self.pinecone.query(namespace_for(project), values, top_k)
-        return [m["metadata"]["note"] for m in matches if m.get("metadata", {}).get("note")]
+        try:
+            self.ensure_index()
+            values = self.llm.embed(query, "query")
+            matches = self.pinecone.query(namespace_for(project), values, top_k)
+        except Exception:
+            if self.fallback is None:
+                raise
+            log.exception("pinecone query failed; using local notes")
+            return self.fallback.recall(project, query, top_k)
+        notes = [m["metadata"]["note"] for m in matches if m.get("metadata", {}).get("note")]
+        if not notes and self.fallback is not None:
+            notes = self.fallback.recall(project, query, top_k)  # notes saved before Pinecone
+        return notes
