@@ -28,6 +28,7 @@ Slash commands are only shortcuts. Chit reads a normal message and picks the act
 | a pasted link | Fetches it with Apify and sums it up (owner only; guests get a polite note) |
 | "are you online?", "which repos do you have?", "show me the diff" | Status, repos, latest diff |
 | "fix the failing test in demo" | Coding task with tools, then a diff card with a Jev check |
+| a new message while Chit is still writing | Drops the old chat reply (reacts 👀) and answers the latest message, using the earlier ones only as context. Coding jobs, approvals and diff cards keep running; a chat message during a coding job is answered as normal chat |
 
 Routing uses cheap patterns first. If a message has a weak cue but no clear pattern, Jev
 answers one `choice` question and Chit follows it only above 0.6 confidence. Auto-memory

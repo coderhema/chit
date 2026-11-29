@@ -97,6 +97,21 @@ class Telegram(JsonClient):
             "chat_id": chat_id, "message_id": message_id,
             "reaction": [{"type": "emoji", "emoji": emoji}]})
 
+    def delete_message(self, chat_id: int, message_id: int) -> None:
+        self.request("POST", "deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
+    def edit_message(self, chat_id: int, message_id: int, text: str) -> None:
+        source = text if text else "(empty)"
+        body = {"chat_id": chat_id, "message_id": message_id, "disable_web_page_preview": True}
+        try:
+            self.request("POST", "editMessageText",
+                         {**body, "text": to_html(source), "parse_mode": "HTML"})
+        except HttpError as exc:
+            if not _is_html_parse_error(exc):
+                raise
+            log.warning("telegram rejected HTML on edit, falling back to plain text")
+            self.request("POST", "editMessageText", {**body, "text": strip_markdown(source)})
+
     def set_webhook(self, url: str, secret: str) -> Any:
         return self.request("POST", "setWebhook", {
             "url": url, "secret_token": secret, "allowed_updates": ["message", "callback_query"],

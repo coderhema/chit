@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import time
 from pathlib import Path
 import logging
 import threading
@@ -12,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from . import sprite
-from .agent import Agent, MockLLM
+from .agent import Agent, MockLLM, ReplyCancelled
 from .bot_menu import register_bot_menu
 from .clients import LLM, Apify, GitHub, Jev, Pinecone, Telegram
 from .config import Config
@@ -34,6 +35,9 @@ log = logging.getLogger(__name__)
 
 # Telegram shows "typing" for about 5s; refresh a bit sooner.
 TYPING_PULSE = 4.0
+# After a mid-reply message, wait briefly so close-together messages can be combined.
+STEER_WAIT = 0.4
+STEER_REACT = "👀"
 PLAIN_CHAT_MAX_TOKENS = 256
 EXPLAIN_MAX_TOKENS = 700
 _EXPLAIN = re.compile(r"\b(explain|how (do|does|can|should) (i|you|it|we)|what is|what are|"
@@ -69,6 +73,30 @@ class TypingPulse:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+class ReplyJob:
+    """One in-flight reply for a chat. Chat and intent jobs can be cancelled; code cannot."""
+
+    def __init__(self, kind: str, pending: list):
+        self.kind = kind  # "chat" | "code" | "callback"
+        self.pending = list(pending)  # [(message_id, text, t), ...]
+        self.cancel = threading.Event()
+        self.finished = threading.Event()
+        self.pulse: TypingPulse | None = None
+        self.draft: tuple[int, int] | None = None  # partial streamed message, if any
+
+
+def _steer_prompt(pending: list) -> tuple[str, str]:
+    """Latest message, plus optional context from earlier ones in the same burst."""
+    latest = pending[-1][1]
+    if len(pending) == 1:
+        return latest, ""
+    earlier = "\n".join(f"- {t}" for _, t, _ in pending[:-1])
+    ctx = ("The person sent several messages in a short span. "
+           "The latest user message is the main request; use these earlier ones only as context:\n"
+           + earlier)
+    return latest, ctx
 
 
 OWNER_HELP = """Chit: your coding agent on a Fly.io Sprite.
@@ -142,6 +170,8 @@ class Messenger(Protocol):
     def send_typing(self, chat_id: int) -> None: ...
     def send_sticker(self, chat_id: int, file_id: str) -> None: ...
     def set_message_reaction(self, chat_id: int, message_id: int, emoji: str) -> None: ...
+    def delete_message(self, chat_id: int, message_id: int) -> None: ...
+    def edit_message(self, chat_id: int, message_id: int, text: str) -> None: ...
 
 
 class ConsoleMessenger:
@@ -154,6 +184,8 @@ class ConsoleMessenger:
         self.stickers: list[tuple[int, str]] = []
         self.reactions: list[tuple[int, int, str]] = []
         self.typings: list[int] = []
+        self.deleted: list[tuple[int, int]] = []
+        self.edits: list[tuple[int, int, str]] = []
         self.events: list[str] = []
 
     def send_message(self, chat_id: int, text: str) -> None:
@@ -188,6 +220,14 @@ class ConsoleMessenger:
     def set_message_reaction(self, chat_id: int, message_id: int, emoji: str) -> None:
         self.events.append("reaction")
         self.reactions.append((chat_id, message_id, emoji))
+
+    def delete_message(self, chat_id: int, message_id: int) -> None:
+        self.events.append("delete")
+        self.deleted.append((chat_id, message_id))
+
+    def edit_message(self, chat_id: int, message_id: int, text: str) -> None:
+        self.events.append("edit")
+        self.edits.append((chat_id, message_id, text))
 
 
 def with_discovered_connectors(cfg: Config) -> Config:
@@ -248,6 +288,10 @@ class App:
     last_intent: dict = field(default_factory=dict)
     _automem_obj: Any = None
     _bg: list = field(default_factory=list)
+    _steer_lock: threading.Lock = field(default_factory=threading.Lock)
+    _chat_jobs: dict = field(default_factory=dict)
+    _protected: dict = field(default_factory=dict)
+    steer_wait: float = STEER_WAIT
 
     @classmethod
     def from_config(cls, cfg: Config, messenger: Messenger | None = None) -> "App":
@@ -474,23 +518,152 @@ class App:
                 chat_id, f"Not authorized. This bot is private. Your chat id is {chat_id}.")
             return
 
-        lock = self._locks.setdefault(chat_id, threading.Lock())
-        pulse = TypingPulse(self.messenger, chat_id)
-        with lock, sprite.hold(f"chat-{chat_id}"):
-            sprite.keep_awake()
-            pulse.start()
+        incoming = (message_id, text, time.monotonic())
+        if self._is_code_request(text):
+            old = self._cancel_chat_job(chat_id)
+            if old is not None:
+                old.finished.wait(timeout=180)
+            self._run_protected_message(chat_id, text, message_id)
+            return
+        self._run_steerable_message(chat_id, incoming)
+
+    def _is_code_request(self, text: str) -> bool:
+        """Clear coding tasks are protected; slash commands and chat can be steered."""
+        if not text or text.startswith("/"):
+            return False
+        return route(text).action == CODE
+
+    def _discard_draft(self, job: ReplyJob) -> None:
+        if not job.draft:
+            return
+        chat_id, message_id = job.draft
+        job.draft = None
+        delete = getattr(self.messenger, "delete_message", None)
+        if delete:
             try:
+                delete(chat_id, message_id)
+                return
+            except Exception:
+                log.exception("could not delete a partial reply")
+        edit = getattr(self.messenger, "edit_message", None)
+        if edit:
+            try:
+                edit(chat_id, message_id, "…")
+            except Exception:
+                log.exception("could not clear a partial reply")
+
+    def _steer_react(self, chat_id: int, message_id: int | None) -> None:
+        if not message_id:
+            return
+        try:
+            self.messenger.set_message_reaction(chat_id, message_id, STEER_REACT)
+        except Exception:
+            log.exception("steer reaction failed")
+
+    def _cancel_chat_job(self, chat_id: int) -> ReplyJob | None:
+        with self._steer_lock:
+            job = self._chat_jobs.get(chat_id)
+            if job is None or job.finished.is_set():
+                return None
+            job.cancel.set()
+            if job.pulse is not None:
+                job.pulse.stop()
+            self._discard_draft(job)
+            return job
+
+    def _run_steerable_message(self, chat_id: int, incoming: tuple) -> None:
+        message_id, _text, _t = incoming
+        with self._steer_lock:
+            current = self._chat_jobs.get(chat_id)
+            old = None
+            if current is not None and not current.finished.is_set():
+                current.cancel.set()
+                if current.pulse is not None:
+                    current.pulse.stop()
+                self._discard_draft(current)
+                pending = list(current.pending)
+                pending.append(incoming)
+                self._steer_react(chat_id, message_id)
+                old = current
+            else:
+                pending = [incoming]
+            job = ReplyJob("chat", pending)
+            self._chat_jobs[chat_id] = job
+
+        if old is not None:
+            old.finished.wait(timeout=180)
+
+        pulse = TypingPulse(self.messenger, chat_id)
+        job.pulse = pulse
+        try:
+            with sprite.hold(f"chat-{chat_id}"):
+                sprite.keep_awake()
+                pulse.start()
+                wait = self.steer_wait if len(job.pending) > 1 else 0.0
+                deadline = time.monotonic() + wait
+                while time.monotonic() < deadline:
+                    if job.cancel.is_set():
+                        return
+                    time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                if job.cancel.is_set():
+                    return
+                text, extra = _steer_prompt(job.pending)
+                latest_id = job.pending[-1][0]
                 self.sticker_policy.begin_turn(chat_id)
-                self._maybe_react(chat_id, message_id, text)
-                reply, kind = self._respond(chat_id, text)
+                if len(job.pending) <= 1:
+                    self._maybe_react(chat_id, latest_id, text)
+                try:
+                    reply, kind = self._respond(chat_id, text, cancel=job.cancel,
+                                                extra_context=extra)
+                except ReplyCancelled:
+                    return
+                if job.cancel.is_set():
+                    return
                 if reply:
                     self.messenger.send_message(chat_id, reply)
-                self._maybe_automem(chat_id, message_id, text)
+                for mid, raw, _ in job.pending:
+                    try:
+                        self._maybe_automem(chat_id, mid, raw)
+                    except Exception:
+                        log.exception("automem failed after steered reply")
                 self._send_new_cards(chat_id)
                 self._maybe_sticker(chat_id, classify_reply(text, reply, kind))
                 self.sticker_policy.end_turn(chat_id)
-            finally:
-                pulse.stop()
+        finally:
+            pulse.stop()
+            job.finished.set()
+            with self._steer_lock:
+                if self._chat_jobs.get(chat_id) is job:
+                    del self._chat_jobs[chat_id]
+
+    def _run_protected_message(self, chat_id: int, text: str, message_id) -> None:
+        lock = self._locks.setdefault(chat_id, threading.Lock())
+        pulse = TypingPulse(self.messenger, chat_id)
+        job = ReplyJob("code", [(message_id, text, time.monotonic())])
+        job.pulse = pulse
+        with self._steer_lock:
+            self._protected[chat_id] = job
+        try:
+            with lock, sprite.hold(f"chat-{chat_id}"):
+                sprite.keep_awake()
+                pulse.start()
+                try:
+                    self.sticker_policy.begin_turn(chat_id)
+                    self._maybe_react(chat_id, message_id, text)
+                    reply, kind = self._respond(chat_id, text)
+                    if reply:
+                        self.messenger.send_message(chat_id, reply)
+                    self._maybe_automem(chat_id, message_id, text)
+                    self._send_new_cards(chat_id)
+                    self._maybe_sticker(chat_id, classify_reply(text, reply, kind))
+                    self.sticker_policy.end_turn(chat_id)
+                finally:
+                    pulse.stop()
+        finally:
+            job.finished.set()
+            with self._steer_lock:
+                if self._protected.get(chat_id) is job:
+                    del self._protected[chat_id]
 
     def _send_new_cards(self, chat_id: int) -> None:
         toolbox = self._agent_for(chat_id).toolbox
@@ -589,8 +762,10 @@ class App:
             return "", "diff"
         return text + "\n(The Mini App URL isn't configured.)", "diff"
 
-    def _respond(self, chat_id: int, text: str) -> tuple[str, str]:
-
+    def _respond(self, chat_id: int, text: str, cancel: threading.Event | None = None,
+                 extra_context: str = "") -> tuple[str, str]:
+        if cancel is not None and cancel.is_set():
+            raise ReplyCancelled()
         role = self.role(chat_id)
         agent = self._agent_for(chat_id)
         cmd = text.split()[0].split("@")[0].lower()
@@ -649,6 +824,8 @@ class App:
             menu, buttons = self._model_menu()
             self.messenger.send_card(chat_id, menu, buttons, per_row=1)
             return "", "model"
+        if cancel is not None and cancel.is_set():
+            raise ReplyCancelled()
         intent = None
         if not text.startswith("/"):
             intent = route(text, self.jev)
@@ -657,6 +834,8 @@ class App:
             routed = self._run_intent(chat_id, role, agent, intent, text)
             if routed is not None:
                 return routed
+        if cancel is not None and cancel.is_set():
+            raise ReplyCancelled()
         if role == "guest" and self.limits:
             reason = self.limits.deny_reason(chat_id)
             if reason:
@@ -669,7 +848,9 @@ class App:
                 pass
 
         extra = GUEST_SYSTEM if role == "guest" else ""
-        kwargs: dict = {"on_tool": on_tool, "extra_system": extra}
+        if extra_context:
+            extra = (extra + "\n\n" if extra else "") + extra_context
+        kwargs: dict = {"on_tool": on_tool, "extra_system": extra, "cancel": cancel}
         plain = intent.action == CHAT if intent else is_plain_chat(text)
         if plain:
             kwargs["tools"] = []
@@ -683,6 +864,8 @@ class App:
                 log.info("plain chat: using fast model %s", fast)
         try:
             return agent.handle(chat_id, text, **kwargs), "agent"
+        except ReplyCancelled:
+            raise
         except Exception as exc:
             log.exception("agent failed")
             return f"Something went wrong: {exc}", "error"

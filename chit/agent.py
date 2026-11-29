@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from typing import Protocol
 
@@ -66,6 +67,10 @@ class ChatModel(Protocol):
              max_tokens: int | None = None, model: str | None = None) -> dict: ...
 
 
+class ReplyCancelled(Exception):
+    """A newer message replaced this turn; drop the reply and do not send it."""
+
+
 class Agent:
     def __init__(self, llm: ChatModel, toolbox: Toolbox, max_steps: int = 10):
         self.llm = llm
@@ -73,6 +78,7 @@ class Agent:
         self.max_steps = max_steps
         self.history: dict[int, list[dict]] = {}
         self.active_repo: dict[int, str] = {}
+        self._hist_lock = threading.Lock()
 
     def _projects_for(self, chat_id: int, text: str) -> list[str]:
         lowered = text.lower()
@@ -116,11 +122,23 @@ class Agent:
             except Exception as exc:
                 log.warning("remember failed for %s: %s", repo, exc)
 
+    def _drop_user_entry(self, history: list[dict], user_entry: dict) -> None:
+        for i, item in enumerate(history):
+            if item is user_entry:
+                del history[i]
+                return
+
     def handle(self, chat_id: int, text: str, on_tool=None, extra_system: str = "",
                tools: list[dict] | None = None, max_tokens: int | None = None,
-               max_steps: int | None = None, model: str | None = None) -> str:
-        history = self.history.setdefault(chat_id, [])
-        history.append({"role": "user", "content": text})
+               max_steps: int | None = None, model: str | None = None,
+               cancel: threading.Event | None = None) -> str:
+        if cancel is not None and cancel.is_set():
+            raise ReplyCancelled()
+        user_entry = {"role": "user", "content": text}
+        with self._hist_lock:
+            history = self.history.setdefault(chat_id, [])
+            history.append(user_entry)
+            snapshot = history[-12:]
         system = SYSTEM_PROMPT + f"\n\nNow: {now_line()}."
         if extra_system:
             system += "\n\n" + extra_system
@@ -130,44 +148,57 @@ class Agent:
         personal = self._personal_block(chat_id, text, plain=tools == [])
         if personal:
             system += "\n\n" + personal
-        messages = [{"role": "system", "content": system}, *history[-12:]]
+        messages = [{"role": "system", "content": system}, *snapshot]
         use_tools = self.toolbox.specs() if tools is None else tools
         self.toolbox.touched_repos.clear()
         steps = self.max_steps if max_steps is None else max_steps
 
         reply = None
         t_all = time.perf_counter()
-        for step in range(steps):
-            t0 = time.perf_counter()
-            msg = self.llm.chat(messages, use_tools or None,
-                                max_tokens=max_tokens, model=model)
-            calls = msg.get("tool_calls") or []
-            log.info("agent step %s/%s %.2fs tool_calls=%s",
-                     step + 1, steps, time.perf_counter() - t0, len(calls))
-            if not calls:
-                reply = (msg.get("content") or "").strip() or "Done."
-                break
-            messages.append({"role": "assistant", "content": msg.get("content") or "",
-                             "tool_calls": calls})
-            for call in calls:
-                fn = call["function"]
-                if on_tool:
-                    on_tool(fn["name"])
-                t_tool = time.perf_counter()
-                log.info("tool %s %s", fn["name"], (fn.get("arguments") or "")[:200])
-                result = self.toolbox.call(fn["name"], fn.get("arguments") or "{}")
-                log.info("tool %s done %.2fs", fn["name"], time.perf_counter() - t_tool)
-                messages.append({"role": "tool", "tool_call_id": call.get("id", fn["name"]),
-                                 "content": result})
-        if reply is None:
-            reply = "I hit my step limit. Last result:\n" + messages[-1]["content"][:600]
-        log.info("agent handle %.2fs steps_budget=%s", time.perf_counter() - t_all, steps)
-
-        history.append({"role": "assistant", "content": reply})
-        if self.toolbox.touched_repos:
-            self.active_repo[chat_id] = self.toolbox.touched_repos[-1]
-            self._save_note(text, reply)
-        return reply
+        try:
+            for step in range(steps):
+                if cancel is not None and cancel.is_set():
+                    raise ReplyCancelled()
+                t0 = time.perf_counter()
+                msg = self.llm.chat(messages, use_tools or None,
+                                    max_tokens=max_tokens, model=model)
+                if cancel is not None and cancel.is_set():
+                    raise ReplyCancelled()
+                calls = msg.get("tool_calls") or []
+                log.info("agent step %s/%s %.2fs tool_calls=%s",
+                         step + 1, steps, time.perf_counter() - t0, len(calls))
+                if not calls:
+                    reply = (msg.get("content") or "").strip() or "Done."
+                    break
+                messages.append({"role": "assistant", "content": msg.get("content") or "",
+                                 "tool_calls": calls})
+                for call in calls:
+                    if cancel is not None and cancel.is_set():
+                        raise ReplyCancelled()
+                    fn = call["function"]
+                    if on_tool:
+                        on_tool(fn["name"])
+                    t_tool = time.perf_counter()
+                    log.info("tool %s %s", fn["name"], (fn.get("arguments") or "")[:200])
+                    result = self.toolbox.call(fn["name"], fn.get("arguments") or "{}")
+                    log.info("tool %s done %.2fs", fn["name"], time.perf_counter() - t_tool)
+                    messages.append({"role": "tool", "tool_call_id": call.get("id", fn["name"]),
+                                     "content": result})
+            if reply is None:
+                reply = "I hit my step limit. Last result:\n" + messages[-1]["content"][:600]
+            log.info("agent handle %.2fs steps_budget=%s", time.perf_counter() - t_all, steps)
+            if cancel is not None and cancel.is_set():
+                raise ReplyCancelled()
+            with self._hist_lock:
+                history.append({"role": "assistant", "content": reply})
+            if self.toolbox.touched_repos:
+                self.active_repo[chat_id] = self.toolbox.touched_repos[-1]
+                self._save_note(text, reply)
+            return reply
+        except ReplyCancelled:
+            with self._hist_lock:
+                self._drop_user_entry(history, user_entry)
+            raise
 
     def reset(self, chat_id: int) -> None:
         self.history.pop(chat_id, None)
