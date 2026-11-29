@@ -24,8 +24,8 @@ Rules:
 - To publish code changes, run the tests, then call propose_changes. The owner approves or \
 rejects from a diff card; you cannot open a PR any other way.
 - Save a one-line note with remember when you learn something worth keeping about a project.
-- Replies go to a phone on mobile data: at most 5 short lines, plain text, no markdown. \
-Quote only the key output line (e.g. "12 passed, 1 failed")."""
+- Replies go to a phone on Telegram: keep them concise and mobile-friendly. Use short \
+sections and bullets, bold for key numbers, and no big tables. A short screen of text is enough."""
 
 MAX_NOTE = 220
 

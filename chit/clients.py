@@ -7,11 +7,10 @@ import logging
 import time
 from typing import Any
 
-from .http import JsonClient, Transport, urllib_transport
+from .http import HttpError, JsonClient, Transport, urllib_transport
+from .telegram_html import TELEGRAM_LIMIT, chunk_html, strip_markdown, to_html
 
 log = logging.getLogger(__name__)
-
-TELEGRAM_LIMIT = 4000
 
 
 def chunk_text(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
@@ -29,6 +28,13 @@ def chunk_text(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
 
 
 
+def _is_html_parse_error(exc: HttpError) -> bool:
+    if exc.status != 400:
+        return False
+    body = (exc.body or "").lower()
+    return "parse" in body or "entities" in body or "entity" in body
+
+
 def _keyboard_button(btn: tuple) -> dict:
     """A callback button (label, data) or a Mini App button (label, 'web_app', url)."""
     if len(btn) >= 3 and btn[1] == "web_app":
@@ -38,9 +44,7 @@ def _keyboard_button(btn: tuple) -> dict:
 
 class Telegram(JsonClient):
     def send_message(self, chat_id: int, text: str) -> None:
-        for part in chunk_text(text):
-            self.request("POST", "sendMessage", {
-                "chat_id": chat_id, "text": part, "disable_web_page_preview": True})
+        self._send_formatted(chat_id, text)
 
     def send_card(self, chat_id: int, text: str, buttons: list[tuple[str, str]],
                   per_row: int | None = None) -> None:
@@ -55,9 +59,29 @@ class Telegram(JsonClient):
                 row = []
         if row:
             keyboard.append(row)
-        self.request("POST", "sendMessage", {
-            "chat_id": chat_id, "text": chunk_text(text)[0], "disable_web_page_preview": True,
-            "reply_markup": {"inline_keyboard": keyboard}})
+        self._send_formatted(chat_id, text, extra={"reply_markup": {"inline_keyboard": keyboard}})
+
+    def _send_formatted(self, chat_id: int, text: str, extra: dict | None = None) -> None:
+        """Send markdown as Telegram HTML; fall back to stripped plain text on 400."""
+        source = text if text else "(empty)"
+        try:
+            self._post_parts(chat_id, chunk_html(to_html(source)), "HTML", extra)
+        except HttpError as exc:
+            if not _is_html_parse_error(exc):
+                raise
+            log.warning("telegram rejected HTML, falling back to plain text")
+            self._post_parts(chat_id, chunk_text(strip_markdown(source)), None, extra)
+
+    def _post_parts(self, chat_id: int, parts: list[str], parse_mode: str | None,
+                    extra: dict | None) -> None:
+        for i, part in enumerate(parts):
+            body: dict = {"chat_id": chat_id, "text": part or "(empty)",
+                          "disable_web_page_preview": True}
+            if parse_mode:
+                body["parse_mode"] = parse_mode
+            if extra and i == 0:
+                body.update(extra)
+            self.request("POST", "sendMessage", body)
 
     def answer_callback(self, callback_id: str, text: str = "") -> None:
         self.request("POST", "answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
