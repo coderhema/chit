@@ -18,6 +18,8 @@ from a phone and a Chromebook.
 
 Message [@chit_your_bot](https://t.me/chit_your_bot) on Telegram.
 
+The Sprite serves a public landing page at `GET /`. Health checks stay on `GET /health`.
+
 If you're the owner, you get full access: any public repo, and Approve opens a real GitHub PR.
 
 Anyone else is in **guest mode**. You can try the bundled `demo/` folder of this repo: Chit runs
@@ -100,7 +102,7 @@ Only plain Python 3 standard library: no dependencies to install on the Sprite.
 
 | File | Role |
 | --- | --- |
-| `chit/server.py` | Webhook and `/health` |
+| `chit/server.py` | Landing page at `/`, webhook, `/health` |
 | `chit/app.py` | Telegram messages, buttons, diff cards |
 | `chit/agent.py` | Tool loop, memory at the start and end of a task |
 | `chit/tools.py` | Tools and proposals (approve / reject / full diff) |

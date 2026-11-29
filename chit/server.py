@@ -1,5 +1,5 @@
-"""HTTP entry point: Telegram webhook at POST /telegram, health at GET /health,
-and the Mini App diff viewer under /app and /api.
+"""HTTP entry point: landing page at GET /, health at GET /health,
+Telegram webhook at POST /telegram, and the Mini App diff viewer under /app and /api.
 
 Run as a Sprite service (see scripts/setup-sprite.sh) or locally:
     python3 -m chit.server
@@ -22,8 +22,39 @@ from .initdata import InitDataError
 log = logging.getLogger("chit")
 
 ROOT = Path(__file__).resolve().parent.parent
+SITE_DIR = ROOT / "site"
 MINIAPP_HTML = Path(__file__).resolve().parent / "miniapp.html"
 CHICK_PNG = ROOT / "stickers" / "png" / "hi.png"
+
+_STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".webm": "video/webm",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def site_file(url_path: str) -> Path | None:
+    """Resolve a URL path to a file under SITE_DIR, or None if it is unsafe or missing."""
+    rel = url_path.lstrip("/")
+    if not rel:
+        rel = "index.html"
+    if rel.startswith(".") or "/." in rel:
+        return None
+    try:
+        candidate = (SITE_DIR / rel).resolve()
+        candidate.relative_to(SITE_DIR.resolve())
+    except (OSError, ValueError):
+        return None
+    return candidate if candidate.is_file() else None
 
 
 def make_handler(app: App):
@@ -57,7 +88,7 @@ def make_handler(app: App):
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path, query = parsed.path, parse_qs(parsed.query)
-            if path in {"/", "/health"}:
+            if path == "/health":
                 self._send(200, {"ok": True, **app.status()})
             elif path in {"/app/chick.png", "/app/chick"}:
                 if not CHICK_PNG.is_file():
@@ -70,7 +101,17 @@ def make_handler(app: App):
             elif path == "/api/diff":
                 self._serve_diff_api(query)
             else:
+                self._serve_site(path)
+
+        def _serve_site(self, path: str) -> None:
+            file = site_file(path)
+            if file is None:
                 self._send(404, {"error": "not found"})
+                return
+            data = file.read_bytes()
+            ctype = _STATIC_TYPES.get(file.suffix.lower(), "application/octet-stream")
+            cache = "no-store" if file.suffix.lower() in {".html", ""} else "public, max-age=86400"
+            self._send_bytes(200, data, ctype, [("Cache-Control", cache)])
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
