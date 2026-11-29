@@ -80,9 +80,10 @@ about the chat, and questions are not facts.
 Now: {now}
 Next days: {days}
 
-If there is a fact, write ONE short note in third person ("They ..."), in plain words.
-Turn relative times into absolute ones: "Friday at 9" becomes "Friday 4 December 2026 \
-at 09:00 WAT". Keep the original wording for names and places.
+If there is a fact, write ONE short note as a plain fact, with no "I", "you" or "they" \
+at the start. Example: "Exam on Friday 4 December 2026 at 09:00 WAT." or \
+"Prefers tea over coffee." Turn relative times into absolute ones: "Friday at 9" \
+becomes "Friday 4 December 2026 at 09:00 WAT". Keep names and places as written.
 Reply with JSON only: {{"save": true, "note": "..."}} or {{"save": false}}"""
 
 JEV_QUESTION = {

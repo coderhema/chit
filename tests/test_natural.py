@@ -40,6 +40,9 @@ class RouteTest(unittest.TestCase):
         ("what model are you on", STATUS),
         ("which repos do you have?", REPOS),
         ("show me the diff", DIFF),
+        ("explain how to undo my last git commit", CHAT),
+        ("what is a merge conflict?", CHAT),
+        ("how do I fix the failing unittest in calc.py?", CODE),
     ]
 
     def test_cases(self):

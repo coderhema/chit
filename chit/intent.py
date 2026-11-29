@@ -47,6 +47,14 @@ _DIFF = re.compile(r"\b(show|open|see|view)( me)?( the| my)?( latest| last)? (di
 _GITHUB_REPO = re.compile(r"https?://(www\.)?github\.com/[\w.-]+/[\w.-]+", re.I)
 _CODE_VERBS = re.compile(r"\b(clone|fix|run|test|tests|refactor|patch|open a pr|pr|commit|"
                          r"implement|debug|build)\b", re.I)
+# Questions that ask for an explanation, not for work on a repo.
+_EXPLAIN_Q = re.compile(r"^\s*(can you |could you |please )?(explain|what is|what are|what's|"
+                        r"why (do|does|is|are)|how (do|does|can|should|would) (i|you|we|it|one)|"
+                        r"tell me (how|what|why)|teach me|walk me through|difference between)\b",
+                        re.I)
+_ACT_ON_REPO = re.compile(r"(\b[\w/-]+\.(py|js|ts|go|rs|java|rb|md|json|yml|yaml|toml)\b|"
+                          r"\b(this|my|the|that) (repo|repository|project|codebase)\b|"
+                          r"\bdemo/|\bin (the )?demo\b)", re.I)
 # Weak cues: worth one Jev question when no rule fired.
 _CUES = re.compile(r"\b(remember|forget|note|notes|told you|link|page|article|status|"
                    r"connected|repo|diff|changes|saved|remind)\b", re.I)
@@ -82,6 +90,8 @@ def route(text: str, jev=None, threshold: float = 0.6) -> Intent:
     if _DIFF.search(raw):
         return Intent(DIFF)
     if not is_plain_chat(raw):
+        if _EXPLAIN_Q.search(raw) and not _ACT_ON_REPO.search(raw):
+            return Intent(CHAT, raw)  # answer it; no tools needed
         return Intent(CODE, raw)
     if jev is not None and _CUES.search(raw):
         try:

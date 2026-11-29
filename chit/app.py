@@ -112,6 +112,13 @@ CURATED_CHAT_MODELS = [
 ]
 
 
+def _quiet(fn) -> None:
+    try:
+        fn()
+    except Exception:
+        log.warning("background warm-up failed", exc_info=True)
+
+
 def _read_json(path: Path) -> dict:
     if path.is_file():
         try:
@@ -265,6 +272,10 @@ class App:
         app._guest_llm = model
         app.jev = build_jev(cfg)
         app.apify = build_apify(cfg)
+        warm = getattr(memory, "ensure_index", None)
+        if callable(warm):  # first Pinecone call is slow; do it before anyone waits
+            threading.Thread(target=lambda: _quiet(warm), name="pinecone-warm",
+                             daemon=True).start()
         # Owner uses a persisted choice; guests always stay on the env/default model.
         if llm is not None:
             saved = _read_json(cfg.data_dir / "settings.json").get("llm_model")
@@ -658,7 +669,8 @@ class App:
 
         extra = GUEST_SYSTEM if role == "guest" else ""
         kwargs: dict = {"on_tool": on_tool, "extra_system": extra}
-        if is_plain_chat(text) and not (intent and intent.action == CODE):
+        plain = intent.action == CHAT if intent else is_plain_chat(text)
+        if plain:
             kwargs["tools"] = []
             kwargs["max_tokens"] = (EXPLAIN_MAX_TOKENS if _EXPLAIN.search(text)
                                     else PLAIN_CHAT_MAX_TOKENS)
