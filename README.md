@@ -14,6 +14,30 @@ plain lines so it works on mobile data. Telegram gets a typing indicator right a
 Built for [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/) by someone who writes code
 from a phone and a Chromebook.
 
+## Talk normally, no commands needed
+
+Slash commands are only shortcuts. Chit reads a normal message and picks the action:
+
+| You type | Chit does |
+| --- | --- |
+| "hi", "thanks" | Fast reply on the small model, no memory lookup |
+| "remember that my exam is Friday at 9" | Saves a clean note with the real date (Friday 4 December 2026 at 09:00 WAT) |
+| "my sister lands on Tuesday" | Replies as normal; in the background it saves the fact and reacts ✍ |
+| "when is my exam?" | Looks up your notes first, then answers from them |
+| "what do you remember about me?" | Lists your notes |
+| a pasted link | Fetches it with Apify and sums it up (owner only; guests get a polite note) |
+| "are you online?", "which repos do you have?", "show me the diff" | Status, repos, latest diff |
+| "fix the failing test in demo" | Coding task with tools, then a diff card with a Jev check |
+
+Routing uses cheap patterns first. If a message has a weak cue but no clear pattern, Jev
+answers one `choice` question and Chit follows it only above 0.6 confidence. Auto-memory
+uses a regex gate, then a Jev `noul` ("is this a durable personal fact?"), then the fast
+model writes the note. Near-duplicates are skipped. Times use Africa/Lagos.
+
+Chit talks in short, plain sentences. For anything technical it follows ASD-STE100
+Simplified Technical English: one instruction per sentence, short sentences, active voice,
+simple words, and numbered steps.
+
 ## Sponsor connectors
 
 Each one is a Sprites connector, so its key stays in the gateway, never on the Sprite. Chit

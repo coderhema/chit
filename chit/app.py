@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 import logging
 import threading
@@ -16,6 +17,8 @@ from .bot_menu import register_bot_menu
 from .clients import LLM, Apify, GitHub, Jev, Pinecone, Telegram
 from .config import Config
 from .diffstore import DiffStore
+from .automem import AutoMemory, worth_checking
+from .intent import CHAT, CODE, DIFF, READ_URL, RECALL, REMEMBER, REPOS, STATUS, route
 from .jev_review import review_diff
 from .initdata import InitDataError, validate_init_data
 from .limits import GuestLimits
@@ -32,6 +35,9 @@ log = logging.getLogger(__name__)
 # Telegram shows "typing" for about 5s; refresh a bit sooner.
 TYPING_PULSE = 4.0
 PLAIN_CHAT_MAX_TOKENS = 256
+EXPLAIN_MAX_TOKENS = 700
+_EXPLAIN = re.compile(r"\b(explain|how (do|does|can|should) (i|you|it|we)|what is|what are|"
+                      r"what's the difference|why does|walk me through|steps? to|write)\b", re.I)
 
 
 class TypingPulse:
@@ -73,9 +79,11 @@ You have full access. Try:
 - what do you remember about that repo?
 
 When I change code you get a diff card: Approve opens a real PR, Reject throws it away.
-Save things about you with /remember <note>, find them later with /recall <question>.
-Send /read <url> and I'll fetch the page and summarize it.
-Commands: /status /repos /diff /remember /recall /read /reset /model /stickers /help"""
+Just talk to me. No commands needed:
+- Tell me plans or dates ("my exam is Friday at 9") and I'll keep them.
+- Ask "when is my exam?" or "what do you remember about me?"
+- Paste a link and I'll sum it up.
+Shortcuts: /status /repos /diff /remember /recall /read /reset /model /stickers /help"""
 
 GUEST_HELP = """Chit: a coding agent on a Fly.io Sprite.
 
@@ -83,7 +91,7 @@ You're in guest mode, so we stay in the demo/ folder of coderhema/chit.
 Say "run the demo tests and fix what's failing" — I'll run them, propose a fix,
 and send you a diff card. Approve shows a simulated PR (nothing is pushed).
 
-You get a few tries per day. Commands: /help /status /repos /diff /remember /recall /reset"""
+Just type normally. You get a few tries per day. Shortcuts: /help /status /repos /diff /remember /recall /reset"""
 
 GUEST_SYSTEM = """You are talking to a guest, not the owner. Strict limits:
 - You may only use the cloned coderhema/chit repo, and only files under demo/.
@@ -230,6 +238,9 @@ class App:
     _guests: dict[int, Agent] = field(default_factory=dict)
     jev: Any = None
     apify: Any = None
+    last_intent: dict = field(default_factory=dict)
+    _automem_obj: Any = None
+    _bg: list = field(default_factory=list)
 
     @classmethod
     def from_config(cls, cfg: Config, messenger: Messenger | None = None) -> "App":
@@ -462,6 +473,7 @@ class App:
                 reply, kind = self._respond(chat_id, text)
                 if reply:
                     self.messenger.send_message(chat_id, reply)
+                self._maybe_automem(chat_id, message_id, text)
                 self._send_new_cards(chat_id)
                 self._maybe_sticker(chat_id, classify_reply(text, reply, kind))
                 self.sticker_policy.end_turn(chat_id)
@@ -625,6 +637,14 @@ class App:
             menu, buttons = self._model_menu()
             self.messenger.send_card(chat_id, menu, buttons, per_row=1)
             return "", "model"
+        intent = None
+        if not text.startswith("/"):
+            intent = route(text, self.jev)
+            log.info("intent %s (%s %.2f)", intent.action, intent.source, intent.confidence)
+            self.last_intent[chat_id] = intent.action
+            routed = self._run_intent(chat_id, role, agent, intent, text)
+            if routed is not None:
+                return routed
         if role == "guest" and self.limits:
             reason = self.limits.deny_reason(chat_id)
             if reason:
@@ -638,9 +658,10 @@ class App:
 
         extra = GUEST_SYSTEM if role == "guest" else ""
         kwargs: dict = {"on_tool": on_tool, "extra_system": extra}
-        if is_plain_chat(text):
+        if is_plain_chat(text) and not (intent and intent.action == CODE):
             kwargs["tools"] = []
-            kwargs["max_tokens"] = PLAIN_CHAT_MAX_TOKENS
+            kwargs["max_tokens"] = (EXPLAIN_MAX_TOKENS if _EXPLAIN.search(text)
+                                    else PLAIN_CHAT_MAX_TOKENS)
             kwargs["max_steps"] = 1
             fast = self.cfg.fast_chat_model
             if (fast and not self.cfg.mock_llm and isinstance(self._llm, LLM)
@@ -652,6 +673,75 @@ class App:
         except Exception as exc:
             log.exception("agent failed")
             return f"Something went wrong: {exc}", "error"
+
+    # --- natural-language routing ------------------------------------------
+    def _run_intent(self, chat_id: int, role: str, agent: Agent, intent, text: str):
+        """Reply for a routed intent, or None to let the agent handle it."""
+        a = intent.action
+        if a == REMEMBER:
+            return self._remember_natural(chat_id, agent, intent.arg or text), "memory"
+        if a == RECALL:
+            return self._recall_cmd(chat_id, agent, "/recall " + text), "memory"
+        if a == STATUS:
+            return self._respond(chat_id, "/status")
+        if a == REPOS:
+            return self._respond(chat_id, "/repos")
+        if a == DIFF:
+            return self._respond(chat_id, "/diff")
+        if a == READ_URL:
+            if role != "owner":
+                return ("I can only read links for the owner, to keep costs down. "
+                        "Paste the part you care about and I'll help with it."), "read"
+            return self._read_cmd(text), "read"
+        return None  # CODE and CHAT go to the agent
+
+    def _automem(self):
+        llm = self._llm if isinstance(self._llm, LLM) else None
+        if llm is None:
+            return None
+        if self._automem_obj is None:
+            self._automem_obj = AutoMemory(llm, self.jev, model=self.cfg.fast_chat_model or None)
+        self._automem_obj.jev = self.jev
+        return self._automem_obj
+
+    def _remember_natural(self, chat_id: int, agent: Agent, fact: str) -> str:
+        """'remember that ...': clean the note (absolute dates) and save it now."""
+        note = fact.strip()
+        auto = self._automem()
+        if auto is not None:
+            try:
+                note = auto.extract(fact) or note
+            except Exception:
+                log.exception("note extract failed; saving the raw text")
+        try:
+            agent.toolbox.memory.remember(personal_project(chat_id), note[:500])
+        except Exception as exc:
+            log.exception("remember failed")
+            return f"I couldn't save that: {exc}"
+        return f"Got it. I'll remember: {note}"
+
+    def _maybe_automem(self, chat_id: int, message_id: int | None, text: str) -> None:
+        """Background: save a durable fact from normal chat; react ✍ when saved."""
+        if text.startswith("/") or self.last_intent.get(chat_id) not in {CHAT, CODE, None}:
+            return
+        if not worth_checking(text):
+            return
+        auto = self._automem()
+        if auto is None:
+            return
+        memory = self._agent_for(chat_id).toolbox.memory
+
+        def work() -> None:
+            try:
+                note = auto.process(memory, personal_project(chat_id), text)
+                if note and message_id:
+                    self.messenger.set_message_reaction(chat_id, message_id, "✍")
+            except Exception:
+                log.exception("automem failed")
+
+        t = threading.Thread(target=work, name=f"automem-{chat_id}", daemon=True)
+        self._bg.append(t)
+        t.start()
 
     # --- personal memory (/remember, /recall) and the page reader (/read) ---
     @staticmethod
@@ -679,10 +769,8 @@ class App:
             log.exception("recall failed")
             return f"Couldn't search memory: {exc}"
         if not notes:
-            return "Nothing saved yet. Try /remember <note>."
-        how = "closest by meaning (Pinecone)" if agent.toolbox.memory.name == "pinecone" \
-            else "best keyword matches"
-        return f"From your notes, {how}:\n" + "\n".join(f"- {n}" for n in notes)
+            return "You haven't told me anything to remember yet."
+        return "Here's what you told me:\n" + "\n".join(f"- {n}" for n in notes)
 
     def _read_cmd(self, text: str) -> str:
         url = find_url(text)
@@ -693,7 +781,10 @@ class App:
         llm = self._llm if isinstance(self._llm, LLM) else None
         fast = self.cfg.fast_chat_model or None
         try:
-            return read_and_summarize(self.apify, llm, url, model=fast)
+            question = " ".join(text.replace(url, " ").split())
+            if question.split()[0:1] == ["/read"]:
+                question = " ".join(question.split()[1:])
+            return read_and_summarize(self.apify, llm, url, model=fast, question=question)
         except Exception as exc:
             log.exception("read failed")
             return f"Couldn't read that page: {exc}"

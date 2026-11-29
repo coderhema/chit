@@ -72,6 +72,15 @@ class LocalMemory:
 
         return [n["note"] for n in sorted(notes, key=score, reverse=True)[:top_k]]
 
+    def recall_scored(self, project: str, query: str, top_k: int = 5) -> list[tuple[str, float]]:
+        """Notes with a 0-1 word-overlap (Jaccard) score."""
+        q = set(re.findall(r"\w+", query.lower()))
+        out = []
+        for item in self._load().get(namespace_for(project), []):
+            w = set(re.findall(r"\w+", item["note"].lower()))
+            out.append((item["note"], len(q & w) / len(q | w) if q | w else 0.0))
+        return sorted(out, key=lambda t: t[1], reverse=True)[:top_k]
+
 
 class PineconeMemory:
     """Embeds notes with Pinecone's hosted inference (multilingual-e5-large, 1024-d)
@@ -121,6 +130,13 @@ class PineconeMemory:
             self.fallback.remember(project, note)
             return f"Saved to local memory for {project} (Pinecone was unavailable)."
         return f"Saved to Pinecone memory for {project}."
+
+    def recall_scored(self, project: str, query: str, top_k: int = 5) -> list[tuple[str, float]]:
+        self.ensure_index()
+        values = self._embed(query, "query")
+        matches = self.pinecone.query(namespace_for(project), values, top_k)
+        return [(m["metadata"]["note"], float(m.get("score") or 0)) for m in matches
+                if m.get("metadata", {}).get("note")]
 
     def recall(self, project: str, query: str, top_k: int = 5) -> list[str]:
         try:

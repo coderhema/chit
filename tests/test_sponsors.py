@@ -70,7 +70,8 @@ class JevOnDiffCardTest(unittest.TestCase):
             app.handle_update({"update_id": i, "message": {"chat": {"id": 1}, "text": text}})
         _, text, buttons = app.messenger.cards[0]
         self.assertIn("Jev check (TypeSafe AI)", text)
-        self.assertIn("NOTES.md", fake.calls[0][3]["state"]["diff"])
+        review = next(c for c in fake.calls if isinstance(c[3]["state"], dict))
+        self.assertIn("NOTES.md", review[3]["state"]["diff"])
         self.assertEqual([b[0] for b in buttons][:3], ["Approve", "Reject", "Full diff"])
 
 
@@ -95,7 +96,7 @@ class PersonalMemoryTest(unittest.TestCase):
         self.say("/remember owner secret plan")
         app = make_app(self.tmp, ALLOWED_CHAT_IDS="1,2")
         app.handle_update({"update_id": 99, "message": {"chat": {"id": 2}, "text": "/recall plan"}})
-        self.assertIn("Nothing saved", app.messenger.sent[-1][1])
+        self.assertIn("anything to remember yet", app.messenger.sent[-1][1])
 
     def test_pinecone_uses_chat_namespace(self):
         fake = FakeTransport({

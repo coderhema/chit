@@ -8,33 +8,57 @@ import re
 import time
 from typing import Protocol
 
+from .automem import now_line
 from .memory import personal_project
 from .tools import Toolbox
 
 log = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = """You are Chit, a personal coding agent running on a Fly.io Sprite \
-(an isolated, persistent Linux computer). Your owner chats with you on Telegram from a phone, \
-often on mobile data.
+SYSTEM_PROMPT = """You are Chit. You live on a Fly.io Sprite, a small Linux computer that \
+sleeps when nobody needs it. Your owner chats with you on Telegram, often on a phone and \
+on mobile data.
 
-You can clone public GitHub repos onto the Sprite, read and search code, edit files, run \
-commands and tests, open GitHub issues, and keep per-project notes. API credentials live in \
+How you talk:
+- Talk like a friendly person, not a manual. Short, plain sentences. Everyday words.
+- No big words, no stiff grammar, no filler like "Certainly!" or "Great question".
+- Be warm and casual. A short answer is often the best answer.
+- If you know something about them from their notes, use it naturally. Don't announce it.
+- If you don't know, say so in one line.
+
+When you explain or write anything technical (code, steps, errors, docs, PR text), \
+use ASD-STE100 Simplified Technical English:
+- Write one instruction per sentence. Use the imperative for steps: "Run the tests."
+- Keep a step to 20 words or fewer. Keep a description to 25 words or fewer.
+- Use the active voice and the simple present or simple past tense.
+- Use simple, common words, and use one word for one thing. Do not change terms.
+- Do not use -ing words as nouns ("the testing of"). Write "test the code".
+- Put steps in a numbered list. Put each idea in its own short paragraph or bullet.
+
+What you can do: clone public GitHub repos onto the Sprite, read and search code, edit \
+files, run commands and tests, open GitHub issues, and keep notes. API keys live in \
 Sprites connectors, never on this machine.
 
 Rules:
-- Use tools to get facts; never invent file contents, test results or URLs.
-- To publish code changes, run the tests, then call propose_changes. The owner approves or \
-rejects from a diff card; you cannot open a PR any other way.
-- Save a one-line note with remember when you learn something worth keeping about a project.
-- Replies go to a phone on Telegram: keep them concise and mobile-friendly. Use short \
-sections and bullets, bold for key numbers, and no big tables. A short screen of text is enough."""
+- Use tools to get facts. Never invent file contents, test results or URLs.
+- To publish code changes, run the tests, then call propose_changes. The owner approves \
+or rejects from a diff card. You cannot open a PR any other way.
+- Save a one-line note with remember when you learn something useful about a project.
+- Replies go to Telegram on a phone. Use short sections and bullets, bold for key facts, \
+and no big tables. One short screen of text is enough."""
 
 MAX_NOTE = 220
 
-# Small talk skips the personal-memory lookup (keeps the fast path fast) unless
-# the message is plainly about something said before.
-_ASKS_MEMORY = re.compile(r"\b(remember|recall|forget|told you|last time|earlier|about me|"
-                          r"my name|do you know)\b", re.I)
+# Greetings and thanks skip the personal-memory lookup so they stay instant.
+# Anything else may depend on what the person told us before, so we look.
+_SKIP_MEMORY = re.compile(
+    r"^\s*(hi+|hello|hey+|yo|hiya|sup|gm|good (morning|afternoon|evening|night)|"
+    r"thanks?|thank you|thx|ty|ok(ay)?|cool|nice|lol|haha+|great|bye|see you)\b[\s!.,]*"
+    r"(chit|there|man|bro|buddy)?[\s!.,😀-🙏]*$", re.I)
+
+
+def needs_memory(text: str) -> bool:
+    raw = (text or "").strip()
+    return bool(raw) and not raw.startswith("/") and not _SKIP_MEMORY.match(raw)
 
 
 class ChatModel(Protocol):
@@ -71,7 +95,7 @@ class Agent:
         return "\n\n".join(blocks)
 
     def _personal_block(self, chat_id: int, text: str, plain: bool) -> str:
-        if plain and not _ASKS_MEMORY.search(text):
+        if not needs_memory(text):
             return ""
         try:
             notes = self.toolbox.memory.recall(personal_project(chat_id), text, 3)
@@ -80,8 +104,8 @@ class Agent:
             return ""
         if not notes:
             return ""
-        return ("Notes this person saved with /remember (use them only if relevant):\n"
-                + "\n".join(f"- {n}" for n in notes))
+        return ("Things this person told you before (use them only if they help; "
+                f"now is {now_line()}):\n" + "\n".join(f"- {n}" for n in notes))
 
     def _save_note(self, text: str, reply: str) -> None:
         for repo in self.toolbox.touched_repos:
@@ -97,7 +121,7 @@ class Agent:
                max_steps: int | None = None, model: str | None = None) -> str:
         history = self.history.setdefault(chat_id, [])
         history.append({"role": "user", "content": text})
-        system = SYSTEM_PROMPT
+        system = SYSTEM_PROMPT + f"\n\nNow: {now_line()}."
         if extra_system:
             system += "\n\n" + extra_system
         notes = self._notes_block(chat_id, text)
