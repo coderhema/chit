@@ -259,6 +259,7 @@ class App:
         workspace = Workspace(cfg.workspace_dir, cfg.allow_file_urls, cfg.command_timeout,
                               cfg.coauthor_name, cfg.coauthor_email)
         model = llm or MockLLM()
+        workspace.coauthor_github = cfg.coauthor_github
         agent = Agent(model, Toolbox(workspace, memory, github), cfg.max_agent_steps)
         if messenger is None:
             messenger = Telegram(cfg.telegram_api_url) if cfg.telegram_api_url else ConsoleMessenger()

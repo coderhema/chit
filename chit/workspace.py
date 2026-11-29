@@ -4,18 +4,23 @@ and turn local changes into a GitHub PR through the REST API (no git credentials
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import re
 import subprocess
 from pathlib import Path
 
 from .clients import GitHub
-from .coauthor import commit_message, pr_body, DEFAULT_EMAIL, DEFAULT_NAME
+from .coauthor import (DEFAULT_EMAIL, DEFAULT_NAME, commit_message, pr_body,
+                       resolve_github_coauthor)
 
 GITHUB_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 MAX_OUTPUT = 3500
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
 SECRET_ENV = re.compile(r"(TOKEN|SECRET|API_KEY|PASSWORD)", re.I)
+
+
+log = logging.getLogger(__name__)
 
 
 class WorkspaceError(ValueError):
@@ -42,6 +47,8 @@ class Workspace:
         self.command_timeout = command_timeout
         self.coauthor_name = coauthor_name or DEFAULT_NAME
         self.coauthor_email = coauthor_email or DEFAULT_EMAIL
+        self.coauthor_github = ""  # set by the app from CHIT_COAUTHOR_GITHUB
+        self._coauthor_resolved = False
         root.mkdir(parents=True, exist_ok=True)
 
     # --- repos -------------------------------------------------------------
@@ -222,6 +229,13 @@ class Workspace:
             entries.append({"path": path, "mode": mode, "type": "blob",
                             "sha": gh.create_blob(slug, content)})
         tree = gh.create_tree(slug, base_tree, entries)
+        if self.coauthor_github and not self._coauthor_resolved:
+            try:
+                self.coauthor_name, self.coauthor_email = resolve_github_coauthor(
+                    gh, self.coauthor_github)
+                self._coauthor_resolved = True
+            except Exception as exc:  # keep the configured name/email
+                log.warning("could not resolve co-author %s: %s", self.coauthor_github, exc)
         message = commit_message(title, self.coauthor_name, self.coauthor_email)
         commit = gh.create_commit(slug, message, tree, parent)
         gh.create_ref(slug, branch, commit)

@@ -92,7 +92,8 @@ class Config:
     telegram_webapp_secret: str = ""  # hex HMAC key, not the bot token
     telegram_bot_token: str = ""  # local/tests only; Sprite uses telegram_webapp_secret
     coauthor_name: str = "Chit"
-    coauthor_email: str = "chit@users.noreply.github.com"
+    coauthor_email: str = "chit-your-bot@users.noreply.github.com"
+    coauthor_github: str = ""  # GitHub login (user or App bot) to credit with its avatar
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -138,6 +139,7 @@ class Config:
             public_url=g("PUBLIC_URL", "").rstrip("/"),
             telegram_webapp_secret=g("TELEGRAM_WEBAPP_SECRET", "").strip(),
             telegram_bot_token=g("TELEGRAM_BOT_TOKEN", "").strip(),
+            coauthor_github=g("CHIT_COAUTHOR_GITHUB", "").strip().lstrip("@"),
             coauthor_name=(g("CHIT_COAUTHOR_NAME", cls.coauthor_name).strip() or cls.coauthor_name),
             coauthor_email=(g("CHIT_COAUTHOR_EMAIL", cls.coauthor_email).strip()
                             or cls.coauthor_email),

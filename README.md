@@ -79,21 +79,25 @@ Turn `GUEST_MODE=off` to make the bot private again (owner only).
 
 ## Co-author credit
 
-Every pull request Chit opens has a `Co-authored-by: Chit <chit@users.noreply.github.com>`
-trailer on the commit, and the line **Co-authored with Chit 🐥** at the end of the PR body.
-Guest-mode simulated PRs show the same commit message and footer; nothing is pushed.
+Every pull request Chit opens is committed by the GitHub connector's account (you), with a
+`Co-authored-by: Chit <chit-your-bot@users.noreply.github.com>` trailer, and the PR body
+ends with **Co-authored with Chit 🐥**. Guest simulated PRs show the same message; nothing
+is pushed.
 
-The default email is a placeholder, so GitHub will not show a clickable avatar. To get one
-later, create a GitHub account or GitHub App for Chit and set:
+That default address isn't linked to any GitHub account, so GitHub lists "Chit" as a
+co-author without an avatar. (The first default, `chit@users.noreply.github.com`, was the
+legacy noreply address of an unrelated GitHub user called `chit`, so GitHub would have
+credited a stranger.)
+
+To show a real avatar, give Chit a GitHub identity (a free account, or a GitHub App's bot)
+and set its login. Chit looks up the account ID through the GitHub connector and writes the
+`ID+login@users.noreply.github.com` address itself, so the format is always right:
 
 ```
-CHIT_COAUTHOR_NAME=Chit
-CHIT_COAUTHOR_EMAIL=12345678+chit-bot[bot]@users.noreply.github.com
+CHIT_COAUTHOR_GITHUB=chit-your-bot          # or my-app[bot] for a GitHub App
 ```
 
-Use the account's public email, or the noreply address from GitHub Settings → Emails
-(`ID+username@users.noreply.github.com`). For a GitHub App the form is
-`{app_id}+{slug}[bot]@users.noreply.github.com`.
+`CHIT_COAUTHOR_NAME` and `CHIT_COAUTHOR_EMAIL` still work if you prefer to set them by hand.
 
 ## Why a Sprite
 
