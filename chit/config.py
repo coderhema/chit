@@ -69,6 +69,7 @@ class Config:
     pinecone_api_key: str = ""
     pinecone_index: str = "chit"
     pinecone_api_version: str = "2025-04"
+    pinecone_embed_model: str = "multilingual-e5-large"  # Pinecone hosted inference, 1024-d
 
     # TypeSafe AI Jev (TypeSafeAI connector): calibrated risk check on diff cards
     typesafe_api_url: str = ""
@@ -121,6 +122,7 @@ class Config:
             pinecone_api_key=g("PINECONE_API_KEY", ""),
             pinecone_index=g("PINECONE_INDEX", cls.pinecone_index),
             pinecone_api_version=g("PINECONE_API_VERSION", cls.pinecone_api_version),
+            pinecone_embed_model=g("PINECONE_EMBED_MODEL", cls.pinecone_embed_model),
             typesafe_api_url=g("TYPESAFE_API_URL", "").rstrip("/"),
             typesafe_api_key=g("TYPESAFE_API_KEY", ""),
             jev_model=g("JEV_MODEL", cls.jev_model).strip() or cls.jev_model,

@@ -106,20 +106,21 @@ class MemoryTest(unittest.TestCase):
     def test_pinecone_memory_paths(self):
         fake = FakeTransport({
             ("GET", "/indexes"): {"indexes": [{"name": "chit"}]},
-            ("POST", "/embeddings"): {"data": [{"embedding": [0.1, 0.2]}]},
+            ("POST", "/embed"): {"data": [{"values": [0.1, 0.2]}]},
             ("POST", "/indexes/chit/query"): {"matches": [{"metadata": {"note": "hi"}}]},
         })
-        llm = LLM("https://gw/nim/c1/v1", "m", "e", transport=fake)
         pc = Pinecone("https://gw/pinecone/c2", "chit", "2025-04", transport=fake)
-        mem = PineconeMemory(pc, llm)
+        mem = PineconeMemory(pc)
         mem.remember("coderhema/demo", "note")
         self.assertEqual(mem.recall("coderhema/demo", "q"), ["hi"])
         upsert = next(c for c in fake.calls if c[1].endswith("/vectors/upsert"))
         self.assertEqual(upsert[1], "https://gw/pinecone/c2/indexes/chit/vectors/upsert")
         self.assertEqual(upsert[3]["namespace"], "coderhema-demo")
         self.assertNotIn("Api-Key", upsert[2])
-        embed = next(c for c in fake.calls if c[1].endswith("/embeddings"))
-        self.assertEqual(embed[3]["input_type"], "passage")
+        embed = next(c for c in fake.calls if c[1].endswith("/embed"))
+        self.assertEqual(embed[1], "https://gw/pinecone/c2/embed")
+        self.assertEqual(embed[3]["model"], "multilingual-e5-large")
+        self.assertEqual(embed[3]["parameters"]["input_type"], "passage")
 
 
 class ClientTest(unittest.TestCase):

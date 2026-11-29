@@ -223,6 +223,13 @@ class Pinecone(JsonClient):
             "namespace": namespace,
             "vectors": [{"id": vec_id, "values": values, "metadata": metadata}]})
 
+    def embed(self, text: str, input_type: str, model: str = "multilingual-e5-large") -> list[float]:
+        """Pinecone hosted inference (POST /embed). input_type is 'passage' or 'query'."""
+        resp = self.request("POST", "embed", {
+            "model": model, "parameters": {"input_type": input_type, "truncate": "END"},
+            "inputs": [{"text": text}]})
+        return resp["data"][0]["values"]
+
     def query(self, namespace: str, values: list[float], top_k: int = 5) -> list[dict]:
         resp = self.request("POST", f"indexes/{self.index}/query", {
             "namespace": namespace, "vector": values, "topK": top_k, "includeMetadata": True})

@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Protocol
 
-from .clients import LLM, Pinecone
+from .clients import Pinecone
 
 log = logging.getLogger(__name__)
 
@@ -74,18 +74,23 @@ class LocalMemory:
 
 
 class PineconeMemory:
-    """Embeds notes with the NIM embedding model and stores them in Pinecone,
+    """Embeds notes with Pinecone's hosted inference (multilingual-e5-large, 1024-d)
+    and stores them in Pinecone,
     one namespace per project (or per chat for /remember). Creates the index on
     first use if it's missing, and falls back to local notes if Pinecone fails."""
 
     name = "pinecone"
-    DIMENSION = 1024  # snowflake/arctic-embed-l
+    DIMENSION = 1024  # multilingual-e5-large
 
-    def __init__(self, pinecone: Pinecone, llm: LLM, fallback: "LocalMemory | None" = None):
+    def __init__(self, pinecone: Pinecone, fallback: "LocalMemory | None" = None,
+                 embed_model: str = "multilingual-e5-large"):
         self.pinecone = pinecone
-        self.llm = llm
         self.fallback = fallback
+        self.embed_model = embed_model
         self._index_ready = False
+
+    def _embed(self, text: str, input_type: str) -> list[float]:
+        return self.pinecone.embed(text, input_type, self.embed_model)
 
     def ensure_index(self) -> None:
         if self._index_ready:
@@ -106,7 +111,7 @@ class PineconeMemory:
     def remember(self, project: str, note: str) -> str:
         try:
             self.ensure_index()
-            values = self.llm.embed(note, "passage")
+            values = self._embed(note, "passage")
             self.pinecone.upsert(namespace_for(project), uuid.uuid4().hex, values,
                                  {"note": note, "project": project, "ts": int(time.time())})
         except Exception:
@@ -120,7 +125,7 @@ class PineconeMemory:
     def recall(self, project: str, query: str, top_k: int = 5) -> list[str]:
         try:
             self.ensure_index()
-            values = self.llm.embed(query, "query")
+            values = self._embed(query, "query")
             matches = self.pinecone.query(namespace_for(project), values, top_k)
         except Exception:
             if self.fallback is None:

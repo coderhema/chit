@@ -189,15 +189,14 @@ def with_discovered_connectors(cfg: Config) -> Config:
     return dataclasses.replace(cfg, **{wanted[p]: url for p, url in found.items()})
 
 
-def build_memory(cfg: Config, llm: LLM | None) -> Memory:
+def build_memory(cfg: Config) -> Memory:
     local = LocalMemory(cfg.data_dir / "memory.json")
     if cfg.memory_backend == "off":
         return NoMemory()
-    if (cfg.memory_backend in {"pinecone", "auto"} and cfg.pinecone_api_url
-            and llm is not None):
+    if cfg.memory_backend in {"pinecone", "auto"} and cfg.pinecone_api_url and not cfg.mock_llm:
         pc = Pinecone(cfg.pinecone_api_url, cfg.pinecone_index, cfg.pinecone_api_version,
                       cfg.pinecone_api_key)
-        return PineconeMemory(pc, llm, fallback=local)
+        return PineconeMemory(pc, fallback=local, embed_model=cfg.pinecone_embed_model)
     return local
 
 
@@ -237,7 +236,7 @@ class App:
         cfg = with_discovered_connectors(cfg)
         llm = None if cfg.mock_llm else LLM(cfg.llm_api_url, cfg.llm_model, cfg.embed_model,
                                             cfg.llm_api_key)
-        memory = build_memory(cfg, llm)
+        memory = build_memory(cfg)
         github = GitHub(cfg.github_api_url, cfg.github_token) if cfg.github_api_url else None
         workspace = Workspace(cfg.workspace_dir, cfg.allow_file_urls, cfg.command_timeout,
                               cfg.coauthor_name, cfg.coauthor_email)
@@ -279,8 +278,8 @@ class App:
             self.jev = build_jev(cfg)
         if self.apify is None:
             self.apify = build_apify(cfg)
-        if self.memory.name != "pinecone" and isinstance(self._guest_llm, LLM):
-            memory = build_memory(cfg, self._guest_llm)
+        if self.memory.name != "pinecone":
+            memory = build_memory(cfg)
             if memory.name == "pinecone":
                 self.memory = memory
                 self.agent.toolbox.memory = memory

@@ -74,11 +74,6 @@ class JevOnDiffCardTest(unittest.TestCase):
         self.assertEqual([b[0] for b in buttons][:3], ["Approve", "Reject", "Full diff"])
 
 
-class FakeEmbedder:
-    def embed(self, text, input_type):
-        return [float(len(text)), 1.0]
-
-
 class PersonalMemoryTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -105,14 +100,15 @@ class PersonalMemoryTest(unittest.TestCase):
     def test_pinecone_uses_chat_namespace(self):
         fake = FakeTransport({
             ("GET", "/indexes"): {"indexes": [{"name": "chit"}]},
+            ("POST", "/embed"): {"data": [{"values": [0.3, 0.4]}]},
             ("POST", "/vectors/upsert"): {"upsertedCount": 1},
             ("POST", "/query"): {"matches": [{"score": 0.9, "metadata": {"note": "likes Go"}}]},
         })
         pc = Pinecone("https://gw/pinecone/c", "chit", "2025-04", transport=fake)
-        self.app.agent.toolbox.memory = PineconeMemory(pc, FakeEmbedder())
+        self.app.agent.toolbox.memory = PineconeMemory(pc)
         self.assertIn("Pinecone", self.say("/remember likes Go"))
         self.assertIn("likes Go", self.say("/recall languages"))
-        posts = [c for c in fake.calls if c[0] == "POST"]
+        posts = [c for c in fake.calls if c[0] == "POST" and not c[1].endswith("/embed")]
         upsert = posts[0]
         self.assertTrue(upsert[1].endswith("/indexes/chit/vectors/upsert"))
         self.assertEqual(upsert[3]["namespace"], personal_project(1))
@@ -126,7 +122,7 @@ class PersonalMemoryTest(unittest.TestCase):
             ("POST", "/indexes"): {"name": "chit"},
         })
         pc = Pinecone("https://gw/pinecone/c", "chit", "2025-04", transport=fake)
-        mem = PineconeMemory(pc, FakeEmbedder())
+        mem = PineconeMemory(pc)
         mem.ensure_index()
         create = [c for c in fake.calls if c[0] == "POST" and c[1].endswith("/indexes")][0]
         self.assertEqual(create[3]["dimension"], 1024)
@@ -134,7 +130,7 @@ class PersonalMemoryTest(unittest.TestCase):
         def broken(*a):
             raise RuntimeError("pinecone down")
         pc2 = Pinecone("https://gw/pinecone/c", "chit", "2025-04", transport=broken)
-        mem2 = PineconeMemory(pc2, FakeEmbedder(), fallback=LocalMemory(self.tmp / "fb.json"))
+        mem2 = PineconeMemory(pc2, fallback=LocalMemory(self.tmp / "fb.json"))
         self.assertIn("local memory", mem2.remember("chat-1", "fallback note"))
         self.assertEqual(mem2.recall("chat-1", "fallback"), ["fallback note"])
 

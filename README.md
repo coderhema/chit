@@ -23,7 +23,7 @@ that feature says so and everything else keeps working.
 | Connector | What Chit does with it |
 | --- | --- |
 | **TypeSafe AI (Jev)** | Every diff card gets a **Jev check**: one `POST /v1/systemone` call asks Jev typed questions about the diff (a `score` for risk, and yes/no `noul` probabilities for "matches the request", "adds tests" and "exposes a secret"). The card shows the numbers and Jev's confidence, and says "Look closely" when risk is high or a secret looks exposed. Jev is a decision model, not a chat model, so it gives calibrated numbers rather than prose. If Jev is slow or down, the card goes out without the check. |
-| **Pinecone** | Semantic memory. `/remember <note>` embeds the note (NVIDIA NIM `snowflake/arctic-embed-l`, 1024-d) and upserts it into the `chit` index under a namespace for that chat; `/recall <question>` finds notes by meaning. Project notes use one namespace per repo. Chit creates the index on first use if it's missing, and falls back to local notes if Pinecone fails. |
+| **Pinecone** | Semantic memory. `/remember <note>` embeds the note with Pinecone's hosted inference (`multilingual-e5-large`, 1024-d) and upserts it into the `chit` index under a namespace for that chat; `/recall <question>` finds notes by meaning. Project notes use one namespace per repo. Chit creates the index on first use if it's missing, and falls back to local notes if Pinecone fails. |
 | **Apify** | `/read <url>` (owner) runs the [RAG Web Browser](https://apify.com/apify/rag-web-browser) Actor to fetch the page as Markdown, then the fast chat model summarizes it in a few bullets. |
 
 ## Try it
@@ -89,8 +89,8 @@ Use the account's public email, or the noreply address from GitHub Settings → 
 | --- | --- | --- |
 | **GitHub** | OAuth | Issues and pull requests through the REST API. The PR is built with the Git Data API (blobs, tree, commit, ref, pull), so `git push` and git credentials aren't needed |
 | **Custom API: Telegram** | `url_path` auth, template `/bot{token}` | `sendMessage`, inline keyboards, `answerCallbackQuery`, `setWebhook` |
-| **Custom API: NVIDIA NIM** | Bearer header | OpenAI-compatible chat with tool calling, plus embeddings for memory |
-| **Pinecone** | API key | `/remember` and `/recall` per chat, and project notes per repo: `/indexes/<name>/vectors/upsert` and `/query` |
+| **Custom API: NVIDIA NIM** | Bearer header | OpenAI-compatible chat with tool calling |
+| **Pinecone** | API key | `/remember` and `/recall` per chat, and project notes per repo: `/embed` (hosted inference), `/indexes/<name>/vectors/upsert` and `/query` |
 | **TypeSafeAI** | API key | Jev check on diff cards: `POST /v1/systemone` |
 | **Apify** | API token | `/read <url>`: `POST /v2/acts/apify~rag-web-browser/run-sync-get-dataset-items` |
 
@@ -174,8 +174,8 @@ call that doesn't carry the secret, and only answers chats listed in `ALLOWED_CH
 
 ## Models
 
-The default chat model is `moonshotai/kimi-k3.1-pro` (`supports_tools: true`). Embeddings
-use `snowflake/arctic-embed-l` (1024 dimensions). The owner can switch chat models from
+The default chat model is `moonshotai/kimi-k3.1-pro` (`supports_tools: true`). Memory
+embeddings come from Pinecone's hosted `multilingual-e5-large` (1024 dimensions). The owner can switch chat models from
 Telegram with `/model` (tap a button, or `/model <id>`). The choice is saved on the Sprite
 and shown in `/status`. Guests always use the default. The menu lists models verified
 against this NIM key: Kimi K3.1 Pro, Nemotron 3 Ultra, Nemotron 3.5 Lightning, and
