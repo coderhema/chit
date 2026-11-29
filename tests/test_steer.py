@@ -91,7 +91,8 @@ class SteerTest(unittest.TestCase):
         self.assertFalse(t2.is_alive())
         self.assertEqual(self.replies(), ["four"])
         self.assertNotIn("a long story", " ".join(self.replies()))
-        self.assertIn((1, 12, "👀"), self.app.messenger.reactions)
+        self.assertNotIn((1, 12, "👀"), self.app.messenger.reactions)
+        self.assertFalse(any(emoji == "👀" for _, _, emoji in self.app.messenger.reactions))
         # The latest message is the user turn; the first is only context.
         latest_calls = [c for c in self.llm.calls if "2+2" in c["text"]]
         self.assertTrue(latest_calls)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import time
 from pathlib import Path
 
 # Telegram setMessageReaction only accepts this official emoji set (subset we use).
@@ -26,7 +27,9 @@ REACTION_EMOJI = {
 }
 
 DEFAULT_PACK = Path(__file__).resolve().parent.parent / "stickers" / "pack.json"
-DEFAULT_CHANCE = 0.65
+DEFAULT_CHANCE = 1.0
+COOLDOWN_MESSAGES = 10
+COOLDOWN_SECONDS = 15 * 60
 
 _GREET = re.compile(r"^\s*(hi|hii+|hello|hey|yo|hiya|sup|good (morning|afternoon|evening|night))\b[!. ]*$", re.I)
 _THANKS = re.compile(r"\b(thanks|thank you|thx|tysm|tyvm|appreciate it)\b", re.I)
@@ -107,62 +110,84 @@ def is_plain_chat(text: str) -> bool:
     return len(raw) <= 120
 
 
-def classify_reply(user_text: str, reply: str, kind: str) -> str | None:
-    """Moment for a sticker that accompanies the bot's reply or card."""
-    if kind == "card":
-        return "approve"
-    if kind in {"start", "help"}:
+def classify_reaction(text: str) -> str | None:
+    """Rare reaction on the incoming message: greetings and thanks only."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    cmd = raw.split()[0].split("@")[0].lower()
+    if cmd == "/start" or _GREET.match(raw):
         return "hi"
-    if kind == "error":
-        return "oops"
-    if kind == "callback_approve":
-        return "oops" if _FAIL.search(reply or "") else "yay"
-    if kind == "callback_reject":
-        return "ok"
-    if kind == "work_ack":
-        return "work"
+    if _THANKS.search(raw):
+        return "heart"
+    return None
+
+
+def classify_reply(user_text: str, reply: str, kind: str) -> str | None:
+    """Sticker moment for a reply, or None. Only greetings, thanks, and celebrations."""
+    if kind in {"card", "callback_diff", "callback_reject", "error", "help",
+                "memory", "read", "status", "repos", "reset", "model", "stickers",
+                "work_ack"}:
+        return None
+    if kind == "start" or _GREET.match(user_text or ""):
+        return "hi"
     if _THANKS.search(user_text or ""):
         return "heart"
-    if _GREET.match(user_text or ""):
-        return "hi"
-    if _FAIL.search(reply or ""):
-        return "oops"
+    if kind == "callback_approve":
+        return None if _FAIL.search(reply or "") else "yay"
+    if kind == "error" or _FAIL.search(reply or ""):
+        return None
     if _WIN.search(reply or ""):
         return "yay"
-    low = (reply or "").lower()
-    if "isn't on the available list" in low or "not authorized" in low:
-        return "huh"
-    if kind in {"status", "repos", "reset", "model", "stickers", "callback_diff"}:
-        return "ok"
-    if kind == "agent":
-        return "ok"
-    return "ok"
+    return None
 
 
 class StickerPolicy:
-    """Roll once per turn: ~65% send a sticker, never two turns in a row, at most one per turn."""
+    """At most one sticker per turn, and only after a cooldown.
+
+    After a send, no sticker or reaction goes out until 10 more messages have
+    been handled in that chat, or 15 minutes have passed, whichever comes first.
+    """
 
     def __init__(self, enabled: bool = True, chance: float = DEFAULT_CHANCE,
-                 rng: random.Random | None = None):
+                 rng: random.Random | None = None,
+                 cooldown_messages: int = COOLDOWN_MESSAGES,
+                 cooldown_seconds: float = COOLDOWN_SECONDS,
+                 clock=time.monotonic):
         self.enabled = enabled
         self.chance = chance
         self.rng = rng or random.Random()
-        self._last_sent: dict[int, bool] = {}
-        self._allow: dict[int, bool] = {}
+        self.cooldown_messages = cooldown_messages
+        self.cooldown_seconds = cooldown_seconds
+        self.clock = clock
+        self._messages_since: dict[int, int] = {}
+        self._last_sent_at: dict[int, float] = {}
         self._sent: dict[int, bool] = {}
 
     def begin_turn(self, chat_id: int) -> None:
-        blocked = self._last_sent.get(chat_id, False)
-        self._allow[chat_id] = bool(self.enabled) and not blocked and self.rng.random() < self.chance
+        self._messages_since[chat_id] = self._messages_since.get(chat_id, 0) + 1
         self._sent[chat_id] = False
 
+    def _cooled_down(self, chat_id: int) -> bool:
+        if chat_id not in self._last_sent_at:
+            return True
+        if self._messages_since.get(chat_id, 0) >= self.cooldown_messages:
+            return True
+        return (self.clock() - self._last_sent_at[chat_id]) >= self.cooldown_seconds
+
     def should_send(self, chat_id: int) -> bool:
-        return self._allow.get(chat_id, False) and not self._sent.get(chat_id, False)
+        if not self.enabled or self._sent.get(chat_id, False):
+            return False
+        if not self._cooled_down(chat_id):
+            return False
+        if self.chance < 1.0 and self.rng.random() >= self.chance:
+            return False
+        return True
 
     def mark_sent(self, chat_id: int) -> None:
         self._sent[chat_id] = True
+        self._last_sent_at[chat_id] = self.clock()
+        self._messages_since[chat_id] = 0
 
     def end_turn(self, chat_id: int) -> None:
-        self._last_sent[chat_id] = self._sent.get(chat_id, False)
-        self._allow.pop(chat_id, None)
         self._sent.pop(chat_id, None)

@@ -26,7 +26,7 @@ from .limits import GuestLimits
 from .memory import LocalMemory, Memory, NoMemory, PineconeMemory, personal_project
 from .policy import GuestPolicy
 from .reader import find_url, read_and_summarize
-from .stickers import (REACTION_EMOJI, StickerPolicy, classify_reply, classify_user,
+from .stickers import (REACTION_EMOJI, StickerPolicy, classify_reaction, classify_reply,
                        is_plain_chat, load_pack, pack_meta)
 from .tools import Toolbox
 from .workspace import Workspace
@@ -37,7 +37,6 @@ log = logging.getLogger(__name__)
 TYPING_PULSE = 4.0
 # After a mid-reply message, wait briefly so close-together messages can be combined.
 STEER_WAIT = 0.4
-STEER_REACT = "👀"
 PLAIN_CHAT_MAX_TOKENS = 256
 EXPLAIN_MAX_TOKENS = 700
 _EXPLAIN = re.compile(r"\b(explain|how (do|does|can|should) (i|you|it|we)|what is|what are|"
@@ -410,8 +409,9 @@ class App:
     def _maybe_react(self, chat_id: int, message_id: int | None, text: str) -> None:
         if not self.sticker_policy.enabled or not message_id:
             return
-        emoji = REACTION_EMOJI.get(classify_user(text))
-        if not emoji:
+        moment = classify_reaction(text)
+        emoji = REACTION_EMOJI.get(moment) if moment else None
+        if not emoji or not self.sticker_policy.should_send(chat_id):
             return
         try:
             self.messenger.set_message_reaction(chat_id, message_id, emoji)
@@ -552,14 +552,6 @@ class App:
             except Exception:
                 log.exception("could not clear a partial reply")
 
-    def _steer_react(self, chat_id: int, message_id: int | None) -> None:
-        if not message_id:
-            return
-        try:
-            self.messenger.set_message_reaction(chat_id, message_id, STEER_REACT)
-        except Exception:
-            log.exception("steer reaction failed")
-
     def _cancel_chat_job(self, chat_id: int) -> ReplyJob | None:
         with self._steer_lock:
             job = self._chat_jobs.get(chat_id)
@@ -583,7 +575,6 @@ class App:
                 self._discard_draft(current)
                 pending = list(current.pending)
                 pending.append(incoming)
-                self._steer_react(chat_id, message_id)
                 old = current
             else:
                 pending = [incoming]

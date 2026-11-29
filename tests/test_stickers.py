@@ -5,7 +5,8 @@ from pathlib import Path
 
 from chit.app import App
 from chit.stickers import (
-    REACTION_EMOJI, StickerPolicy, classify_reply, classify_user, load_pack,
+    REACTION_EMOJI, StickerPolicy, classify_reaction, classify_reply, classify_user,
+    load_pack,
 )
 from chit.config import Config
 
@@ -23,16 +24,29 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(classify_user("clone the repo and fix the tests"), "work")
 
     def test_reply_moments(self):
-        self.assertEqual(classify_reply("", "Review: fix", "card"), "approve")
+        self.assertIsNone(classify_reply("", "Review: fix", "card"))
         self.assertEqual(classify_reply("", "PR #3 opened", "callback_approve"), "yay")
-        self.assertEqual(classify_reply("", "Failed: boom", "callback_approve"), "oops")
-        self.assertEqual(classify_reply("", "Discarded.", "callback_reject"), "ok")
+        self.assertIsNone(classify_reply("", "Failed: boom", "callback_approve"))
+        self.assertIsNone(classify_reply("", "Discarded.", "callback_reject"))
         self.assertEqual(classify_reply("hi", "Welcome", "agent"), "hi")
         self.assertEqual(classify_reply("thank you", "Anytime", "agent"), "heart")
         self.assertEqual(classify_reply("do it", "Tests pass.", "agent"), "yay")
-        self.assertEqual(classify_reply("do it", "Something went wrong: x", "error"), "oops")
-        self.assertEqual(classify_reply("/model", "nope isn't on the available list.", "model"), "huh")
-        self.assertEqual(classify_reply("", "", "work_ack"), "work")
+        self.assertEqual(classify_reply("do it", "Opened a PR", "agent"), "yay")
+        self.assertIsNone(classify_reply("do it", "Something went wrong: x", "error"))
+        self.assertIsNone(classify_reply("/model", "nope isn't on the available list.", "model"))
+        self.assertIsNone(classify_reply("", "", "work_ack"))
+        self.assertIsNone(classify_reply("how does git rebase work?", "A rebase moves commits.", "agent"))
+        self.assertIsNone(classify_reply("remember that", "Got it. I'll remember: x", "memory"))
+        self.assertIsNone(classify_reply("/help", "help text", "help"))
+
+    def test_reactions_only_for_greetings_and_thanks(self):
+        self.assertEqual(classify_reaction("/start"), "hi")
+        self.assertEqual(classify_reaction("hello"), "hi")
+        self.assertEqual(classify_reaction("thanks so much"), "heart")
+        self.assertIsNone(classify_reaction("/status"))
+        self.assertIsNone(classify_reaction("what is this?"))
+        self.assertIsNone(classify_reaction("clone the repo and fix the tests"))
+        self.assertIsNone(classify_reaction("/help"))
 
 
 class PolicyTest(unittest.TestCase):
@@ -42,7 +56,7 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(p.should_send(1))
         p.end_turn(1)
 
-    def test_never_twice_in_a_row(self):
+    def test_one_per_turn_and_cooldown_skips_the_next(self):
         p = StickerPolicy(enabled=True, chance=1.0, rng=random.Random(0))
         p.begin_turn(1)
         self.assertTrue(p.should_send(1))
@@ -50,10 +64,7 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(p.should_send(1))  # one per turn
         p.end_turn(1)
         p.begin_turn(1)
-        self.assertFalse(p.should_send(1))  # skipped the next turn
-        p.end_turn(1)
-        p.begin_turn(1)
-        self.assertTrue(p.should_send(1))
+        self.assertFalse(p.should_send(1))  # still in the cooldown
 
     def test_independent_chats(self):
         p = StickerPolicy(enabled=True, chance=1.0, rng=random.Random(0))
@@ -69,24 +80,33 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(p.should_send(1))
         p.end_turn(1)
 
-    def test_rate_around_two_thirds(self):
-        rng = random.Random(1)
-        p = StickerPolicy(enabled=True, chance=0.65, rng=rng)
-        sent = 0
-        turns = 200
-        for i in range(turns):
+    def test_cooldown_of_ten_messages_or_fifteen_minutes(self):
+        clock = [0.0]
+        p = StickerPolicy(enabled=True, chance=1.0, rng=random.Random(0),
+                          clock=lambda: clock[0])
+        p.begin_turn(1)
+        self.assertTrue(p.should_send(1))
+        p.mark_sent(1)
+        p.end_turn(1)
+        for i in range(9):
             p.begin_turn(1)
-            if p.should_send(1):
-                p.mark_sent(1)
-                sent += 1
+            self.assertFalse(p.should_send(1), f"blocked at message {i + 1} after a send")
             p.end_turn(1)
-        # 0.65 with skip-after-send => expected ~ 1/(1/0.65 + 0) wait:
-        # each send is followed by a forced skip, so expected rate is 0.65/1.65 ≈ 0.394
-        # of all turns, and among *eligible* turns ~0.65. Just assert a sane band.
-        self.assertGreater(sent, 50)
-        self.assertLess(sent, 120)
-        # never two consecutive sends
-        # (policy already guarantees this; the count band is the main check)
+        p.begin_turn(1)
+        self.assertTrue(p.should_send(1))  # 10th message since the send
+        p.mark_sent(1)
+        p.end_turn(1)
+
+        # Time can also lift the cooldown, even after only one more message.
+        p.begin_turn(1)
+        self.assertFalse(p.should_send(1))
+        clock[0] += 15 * 60
+        self.assertTrue(p.should_send(1))
+        p.mark_sent(1)
+        p.end_turn(1)
+        # A different chat is not affected by that cooldown.
+        p.begin_turn(2)
+        self.assertTrue(p.should_send(2))
 
 
 class AppStickerTest(unittest.TestCase):
@@ -111,14 +131,15 @@ class AppStickerTest(unittest.TestCase):
         self.assertEqual(self.app.messenger.stickers, [(1, "fid-hi")])
         self.assertEqual(self.app.messenger.reactions, [(1, 21, REACTION_EMOJI["hi"])])
 
-    def test_no_back_to_back_stickers_but_text_continues(self):
+    def test_ordinary_commands_do_not_get_stickers(self):
         self.say("/start")
         n = len(self.app.messenger.stickers)
+        self.assertGreaterEqual(n, 1)
         reply = self.say("/status")
         self.assertIn("Stickers: on", reply)
-        self.assertEqual(len(self.app.messenger.stickers), n)  # skipped this turn
         self.say("/reset")
-        self.assertEqual(len(self.app.messenger.stickers), n + 1)
+        self.say("what is a merge conflict?")
+        self.assertEqual(len(self.app.messenger.stickers), n)
 
     def test_toggle_persists_and_is_owner_only(self):
         self.assertIn("Stickers are off", self.say("/stickers off"))
@@ -134,19 +155,18 @@ class AppStickerTest(unittest.TestCase):
         again = make_app(self.tmp, OWNER_CHAT_ID="1", GUEST_MODE="on", STICKERS="on")
         self.assertTrue(again.sticker_policy.enabled)
 
-    def test_thanks_and_failure_moments(self):
+    def test_thanks_sends_heart_and_errors_do_not(self):
         self.say("thank you!")
         self.assertEqual(self.app.messenger.stickers[-1][1], "fid-heart")
-        # skip a turn
-        self.say("/status")
-        # force an agent error-style reply by talking to mock in a way that still goes through
-        # classify_reply on a crafted path: send a message then inject via classify by /reset? 
-        # Use the picker directly after a skipped turn with an oops reply: go through error
-        # by calling handle with a broken update? Simpler: call _maybe_sticker after begin.
+        # Fresh policy so the cooldown is not what blocks the error sticker.
+        self.app.sticker_policy = StickerPolicy(enabled=True, chance=1.0, rng=random.Random(0))
+        before = len(self.app.messenger.stickers)
         self.app.sticker_policy.begin_turn(1)
-        self.app._maybe_sticker(1, "oops")
+        self.app._maybe_sticker(1, classify_reply("do it", "Something went wrong: x", "error"))
+        self.app._maybe_sticker(1, classify_reply("", "Review: fix typo", "card"))
+        self.app._maybe_sticker(1, classify_reply("when is my exam?", "Friday at 9.", "agent"))
         self.app.sticker_policy.end_turn(1)
-        self.assertEqual(self.app.messenger.stickers[-1][1], "fid-oops")
+        self.assertEqual(len(self.app.messenger.stickers), before)
 
     def test_load_pack_from_repo(self):
         pack = load_pack()
