@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 from . import sprite
 from .agent import Agent, MockLLM
+from .bot_menu import register_bot_menu
 from .clients import LLM, GitHub, Pinecone, Telegram
 from .config import Config
 from .diffstore import DiffStore
@@ -69,7 +70,7 @@ You have full access. Try:
 - what do you remember about that repo?
 
 When I change code you get a diff card: Approve opens a real PR, Reject throws it away.
-Commands: /status /repos /reset /model /stickers /help"""
+Commands: /status /repos /diff /reset /model /stickers /help"""
 
 GUEST_HELP = """Chit: a coding agent on a Fly.io Sprite.
 
@@ -77,7 +78,7 @@ You're in guest mode, so we stay in the demo/ folder of coderhema/chit.
 Say "run the demo tests and fix what's failing" — I'll run them, propose a fix,
 and send you a diff card. Approve shows a simulated PR (nothing is pushed).
 
-You get a few tries per day. Commands: /help /status /reset"""
+You get a few tries per day. Commands: /help /status /repos /diff /reset"""
 
 GUEST_SYSTEM = """You are talking to a guest, not the owner. Strict limits:
 - You may only use the cloned coderhema/chit repo, and only files under demo/.
@@ -222,6 +223,10 @@ class App:
             if saved:
                 llm.model = saved
             app._guest_llm = LLM(cfg.llm_api_url, cfg.llm_model, cfg.embed_model, cfg.llm_api_key)
+        try:
+            register_bot_menu(messenger, cfg.owner_chat_id)
+        except Exception:
+            log.exception("failed to register Telegram command menu")
         return app
 
     # --- status --------------------------------------------------------------
@@ -477,7 +482,21 @@ class App:
             finally:
                 pulse.stop()
 
+    def _latest_diff_reply(self, chat_id: int) -> tuple[str, str]:
+        """Open the user's most recent unexpired diff, or a friendly empty message."""
+        rec = self.diffs.latest_for_chat(chat_id) if self.diffs is not None else None
+        if rec is None:
+            return ("You don't have a saved diff right now. When I propose a change, "
+                    "I'll send a diff card — or ask me to fix something first.", "diff")
+        text = f"Latest diff: {rec.title}\nRepo: {rec.repo}\n{rec.stat}"
+        if self.cfg.public_url:
+            url = f"{self.cfg.public_url}/app/diff?id={rec.id}"
+            self.messenger.send_card(chat_id, text, [("Open diff", "web_app", url)], per_row=1)
+            return "", "diff"
+        return text + "\n(The Mini App URL isn't configured.)", "diff"
+
     def _respond(self, chat_id: int, text: str) -> tuple[str, str]:
+
         role = self.role(chat_id)
         agent = self._agent_for(chat_id)
         cmd = text.split()[0].split("@")[0].lower()
@@ -516,6 +535,8 @@ class App:
             link = meta.get("link", "https://t.me/addstickers/chit_chick_by_chit_your_bot")
             state = "on" if self.sticker_policy.enabled else "off"
             return (f"Stickers are {state}. /stickers on or /stickers off.\nAdd the pack: {link}", "stickers")
+        if cmd == "/diff":
+            return self._latest_diff_reply(chat_id)
         if cmd == "/model":
             if role != "owner":
                 return "That's an owner-only command. Guests always use the default model.", "model"

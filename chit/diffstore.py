@@ -149,6 +149,19 @@ class DiffStore:
         self._save(data)
         return rec
 
+    def latest_for_chat(self, chat_id: int) -> DiffRecord | None:
+        """Most recently created unexpired diff belonging to this chat, or None."""
+        data = self._load()
+        live = self._purge(data)
+        if live != data:
+            self._save(live)
+        mine = [v for v in live.values() if int(v.get("chat_id") or 0) == int(chat_id)]
+        if not mine:
+            return None
+        mine.sort(key=lambda v: float(v.get("created") or 0), reverse=True)
+        raw = mine[0]
+        return DiffRecord(**{k: raw[k] for k in DiffRecord.__dataclass_fields__ if k in raw})
+
     def get(self, rec_id: str) -> DiffRecord | None:
         data = self._load()
         raw = data.get(rec_id)

@@ -1,7 +1,9 @@
 """One-off admin commands, run inside the Sprite.
 
     python3 -m chit.admin set-webhook https://<sprite>-<org>.sprites.app
+    python3 -m chit.admin set-commands
     python3 -m chit.admin get-me
+    python3 -m chit.admin get-commands
     python3 -m chit.admin gateway-list
 """
 
@@ -13,6 +15,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from .bot_menu import register_bot_menu
 from .clients import Telegram
 from .config import Config, load_dotenv
 
@@ -42,6 +45,21 @@ def main(argv: list[str]) -> int:
             return 1
         url = argv[1].rstrip("/") + "/telegram"
         print(json.dumps(tg.set_webhook(url, cfg.webhook_secret), indent=2))
+        register_bot_menu(tg, cfg.owner_chat_id)
+        print(json.dumps({"commands": tg.get_my_commands()}, indent=2))
+    elif cmd == "set-commands":
+        register_bot_menu(tg, cfg.owner_chat_id)
+        out = {"default": tg.get_my_commands()}
+        if cfg.owner_chat_id:
+            out["owner"] = tg.get_my_commands(
+                scope={"type": "chat", "chat_id": cfg.owner_chat_id})
+        print(json.dumps(out, indent=2))
+    elif cmd == "get-commands":
+        out = {"default": tg.get_my_commands()}
+        if cfg.owner_chat_id:
+            out["owner"] = tg.get_my_commands(
+                scope={"type": "chat", "chat_id": cfg.owner_chat_id})
+        print(json.dumps(out, indent=2))
     else:
         print(__doc__)
         return 2

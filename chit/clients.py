@@ -105,6 +105,24 @@ class Telegram(JsonClient):
     def get_me(self) -> Any:
         return self.request("GET", "getMe")
 
+    def set_my_commands(self, commands: list[dict], scope: dict | None = None) -> Any:
+        body: dict[str, Any] = {"commands": commands}
+        if scope:
+            body["scope"] = scope
+        return self.request("POST", "setMyCommands", body)
+
+    def get_my_commands(self, scope: dict | None = None) -> Any:
+        body: dict[str, Any] = {}
+        if scope:
+            body["scope"] = scope
+        return self.request("POST", "getMyCommands", body)
+
+    def set_chat_menu_button(self, menu_button: dict | None = None) -> Any:
+        body: dict[str, Any] = {}
+        if menu_button:
+            body["menu_button"] = menu_button
+        return self.request("POST", "setChatMenuButton", body)
+
 
 class LLM(JsonClient):
     """OpenAI-compatible chat + embeddings (NVIDIA NIM)."""

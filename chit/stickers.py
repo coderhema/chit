@@ -74,7 +74,7 @@ def classify_user(text: str) -> str:
         return "hi"
     if _THANKS.search(raw):
         return "heart"
-    if cmd in {"/status", "/repos", "/reset", "/model", "/stickers"}:
+    if cmd in {"/status", "/repos", "/reset", "/model", "/stickers", "/diff"}:
         return "ok"
     if raw.endswith("?") or "what do you mean" in raw.lower():
         return "huh"
