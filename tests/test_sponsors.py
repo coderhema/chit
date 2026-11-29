@@ -139,13 +139,23 @@ class ApifyReadTest(unittest.TestCase):
     ITEMS = [{"metadata": {"url": "https://fly.io/hacksgiving", "title": "Hacksgiving"},
               "markdown": "# Hacksgiving\nBuild an agent on a Sprite."}]
 
+    def fake(self):
+        return FakeTransport({
+            ("POST", "/runs"): {"data": {"id": "r1", "status": "READY"}},
+            ("GET", "/actor-runs/r1"): {"data": {"id": "r1", "status": "SUCCEEDED",
+                                                 "defaultDatasetId": "d1"}},
+            ("GET", "/datasets/d1/items"): self.ITEMS,
+        })
+
     def test_client_runs_rag_web_browser(self):
-        fake = FakeTransport()
-        fake.routes[("POST", "&memory=1024")] = self.ITEMS
-        page = Apify("https://gw/apify/c", transport=fake).fetch_page("https://fly.io/hacksgiving")
+        fake = self.fake()
+        page = Apify("https://gw/apify/c", transport=fake).fetch_page(
+            "https://fly.io/hacksgiving", sleep=lambda s: None)
         self.assertEqual(page["title"], "Hacksgiving")
         _, url, headers, body = fake.calls[0]
-        self.assertIn("/v2/acts/apify~rag-web-browser/run-sync-get-dataset-items", url)
+        self.assertTrue(url.endswith("/v2/actors/apify~rag-web-browser/runs"))
+        self.assertTrue(fake.calls[1][1].endswith("/v2/actor-runs/r1"))
+        self.assertTrue(fake.calls[2][1].endswith("/v2/datasets/d1/items"))
         self.assertEqual(body["query"], "https://fly.io/hacksgiving")
         self.assertNotIn("Authorization", headers)
 
@@ -156,9 +166,7 @@ class ApifyReadTest(unittest.TestCase):
             {"update_id": u[0], "message": {"chat": {"id": c}, "text": t}}),
             app.messenger.sent[-1][1])[2]
         self.assertIn("Apify connector isn't set up", say("/read https://fly.io/hacksgiving"))
-        fake = FakeTransport()
-        fake.routes[("POST", "&memory=1024")] = self.ITEMS
-        app.apify = Apify("https://gw/apify/c", transport=fake)
+        app.apify = Apify("https://gw/apify/c", transport=self.fake())
         out = say("/read https://fly.io/hacksgiving")
         self.assertIn("Build an agent on a Sprite", out)
         self.assertIn("owner-only", say("/read https://fly.io", c=5))

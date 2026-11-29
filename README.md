@@ -92,7 +92,7 @@ Use the account's public email, or the noreply address from GitHub Settings → 
 | **Custom API: NVIDIA NIM** | Bearer header | OpenAI-compatible chat with tool calling |
 | **Pinecone** | API key | `/remember` and `/recall` per chat, and project notes per repo: `/embed` (hosted inference), `/indexes/<name>/vectors/upsert` and `/query` |
 | **TypeSafeAI** | API key | Jev check on diff cards: `POST /v1/systemone` |
-| **Apify** | API token | `/read <url>`: `POST /v2/acts/apify~rag-web-browser/run-sync-get-dataset-items` |
+| **Apify** | API token | `/read <url>`: `POST /v2/actors/apify~rag-web-browser/runs`, poll `/v2/actor-runs/<id>`, read `/v2/datasets/<id>/items` |
 
 `MEMORY_BACKEND=auto` (the default) uses Pinecone when its connector is present and a JSON
 file on the Sprite's disk otherwise. `local` forces the file; `off` turns memory off.

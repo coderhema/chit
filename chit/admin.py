@@ -28,6 +28,9 @@ GATEWAY_LIST = "https://api.sprites.dev/v1/gateway/list"
 def main(argv: list[str]) -> int:
     load_dotenv(os.environ.get("CHIT_ENV", Path(__file__).resolve().parent.parent / ".env"))
     cfg = Config.from_env()
+    if argv and argv[0] in {"pinecone-ensure-index", "jev-ping", "apify-read"}:
+        from .app import with_discovered_connectors
+        cfg = with_discovered_connectors(cfg)
     if not argv:
         print(__doc__)
         return 2

@@ -269,11 +269,28 @@ class Apify(JsonClient):
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         super().__init__(base_url, headers, transport, timeout=timeout)
 
-    def fetch_page(self, url: str) -> dict:
-        """{'url', 'title', 'markdown'} for one URL (empty markdown if nothing came back)."""
-        items = self.request(
-            "POST", f"v2/acts/{self.ACTOR}/run-sync-get-dataset-items?timeout=75&memory=1024",
-            {"query": url, "maxResults": 1, "outputFormats": ["markdown"]})
+    def fetch_page(self, url: str, wait_seconds: float = 80, sleep=time.sleep) -> dict:
+        """{'url', 'title', 'markdown'} for one URL (empty markdown if nothing came back).
+
+        The Sprites Apify connector forwards the async run endpoints only: start a run,
+        poll it, then read its dataset."""
+        run = self.request("POST", f"v2/actors/{self.ACTOR}/runs",
+                           {"query": url, "maxResults": 1, "outputFormats": ["markdown"]})
+        run = (run or {}).get("data") or {}
+        run_id = run.get("id")
+        if not run_id:
+            raise RuntimeError("Apify didn't start the run")
+        deadline = time.monotonic() + wait_seconds
+        while run.get("status") not in {"SUCCEEDED", "FAILED", "ABORTED", "TIMED-OUT"}:
+            if time.monotonic() > deadline:
+                raise RuntimeError("Apify run took too long")
+            sleep(2)
+            run = (self.request("GET", f"v2/actor-runs/{run_id}") or {}).get("data") or {}
+        if run.get("status") != "SUCCEEDED":
+            raise RuntimeError(f"Apify run {run.get('status', 'failed').lower()}")
+        items = self.request("GET", f"v2/datasets/{run.get('defaultDatasetId')}/items")
+        if isinstance(items, dict):
+            items = items.get("data") or items.get("items") or []
         item = (items or [{}])[0] if isinstance(items, list) else {}
         meta = item.get("metadata") or {}
         return {"url": meta.get("url") or url, "title": meta.get("title") or "",
