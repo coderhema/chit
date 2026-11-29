@@ -159,7 +159,8 @@ class App:
                                             cfg.llm_api_key)
         memory = build_memory(cfg, llm)
         github = GitHub(cfg.github_api_url, cfg.github_token) if cfg.github_api_url else None
-        workspace = Workspace(cfg.workspace_dir, cfg.allow_file_urls, cfg.command_timeout)
+        workspace = Workspace(cfg.workspace_dir, cfg.allow_file_urls, cfg.command_timeout,
+                              cfg.coauthor_name, cfg.coauthor_email)
         model = llm or MockLLM()
         agent = Agent(model, Toolbox(workspace, memory, github), cfg.max_agent_steps)
         if messenger is None:
@@ -315,7 +316,8 @@ class App:
             cfg = self.cfg
             policy = GuestPolicy(cfg.guest_repo_url, cfg.guest_subdir, cfg.allow_file_urls)
             workspace = Workspace(cfg.workspace_dir / "guests" / str(chat_id),
-                                  cfg.allow_file_urls, cfg.command_timeout)
+                                  cfg.allow_file_urls, cfg.command_timeout,
+                                  cfg.coauthor_name, cfg.coauthor_email)
             memory = LocalMemory(cfg.data_dir / "guests" / f"{chat_id}.json")
             box = Toolbox(workspace, memory, github=None, policy=policy, chat_id=chat_id)
             self._guests[chat_id] = Agent(self._guest_llm or self._llm or MockLLM(), box, cfg.max_agent_steps)

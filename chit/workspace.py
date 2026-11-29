@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 from .clients import GitHub
+from .coauthor import commit_message, pr_body, DEFAULT_EMAIL, DEFAULT_NAME
 
 GITHUB_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 MAX_OUTPUT = 3500
@@ -34,10 +35,13 @@ def _git(repo_dir: Path, *args: str) -> str:
 
 
 class Workspace:
-    def __init__(self, root: Path, allow_file_urls: bool = False, command_timeout: int = 180):
+    def __init__(self, root: Path, allow_file_urls: bool = False, command_timeout: int = 180,
+                 coauthor_name: str = DEFAULT_NAME, coauthor_email: str = DEFAULT_EMAIL):
         self.root = root
         self.allow_file_urls = allow_file_urls
         self.command_timeout = command_timeout
+        self.coauthor_name = coauthor_name or DEFAULT_NAME
+        self.coauthor_email = coauthor_email or DEFAULT_EMAIL
         root.mkdir(parents=True, exist_ok=True)
 
     # --- repos -------------------------------------------------------------
@@ -218,7 +222,8 @@ class Workspace:
             entries.append({"path": path, "mode": mode, "type": "blob",
                             "sha": gh.create_blob(slug, content)})
         tree = gh.create_tree(slug, base_tree, entries)
-        commit = gh.create_commit(slug, title, tree, parent)
+        message = commit_message(title, self.coauthor_name, self.coauthor_email)
+        commit = gh.create_commit(slug, message, tree, parent)
         gh.create_ref(slug, branch, commit)
-        pr = gh.create_pull(slug, title, branch, base, body)
+        pr = gh.create_pull(slug, title, branch, base, pr_body(body))
         return f"Opened PR #{pr.get('number')}: {pr.get('html_url')} ({len(entries)} files)"

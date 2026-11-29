@@ -38,6 +38,25 @@ Set `GUEST_MODE=on` and `OWNER_CHAT_ID` to the owner's Telegram chat id (see `.e
 
 Turn `GUEST_MODE=off` to make the bot private again (owner only).
 
+
+## Co-author credit
+
+Every pull request Chit opens has a `Co-authored-by: Chit <chit@users.noreply.github.com>`
+trailer on the commit, and the line **Co-authored with Chit 🐥** at the end of the PR body.
+Guest-mode simulated PRs show the same commit message and footer; nothing is pushed.
+
+The default email is a placeholder, so GitHub will not show a clickable avatar. To get one
+later, create a GitHub account or GitHub App for Chit and set:
+
+```
+CHIT_COAUTHOR_NAME=Chit
+CHIT_COAUTHOR_EMAIL=12345678+chit-bot[bot]@users.noreply.github.com
+```
+
+Use the account's public email, or the noreply address from GitHub Settings → Emails
+(`ID+username@users.noreply.github.com`). For a GitHub App the form is
+`{app_id}+{slug}[bot]@users.noreply.github.com`.
+
 ## Why a Sprite
 
 - **A real computer that sleeps.** Chit runs `git clone`, `pytest` and `npm test` on its

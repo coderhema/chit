@@ -14,6 +14,7 @@ from typing import Any, Callable
 from .clients import GitHub
 from .memory import Memory
 from .policy import GuestPolicy
+from .coauthor import commit_message, pr_body
 from .workspace import Workspace, WorkspaceError
 
 
@@ -128,9 +129,13 @@ class Toolbox:
             return "That proposal is gone (already handled or expired)."
         if proposal.simulate or self.policy is not None:
             diff = self.workspace.diff(proposal.repo)
+            message = commit_message(proposal.title, self.workspace.coauthor_name,
+                                     self.workspace.coauthor_email)
+            body = pr_body(proposal.body)
             return (
                 "Simulated PR (nothing was pushed or opened on GitHub).\n\n"
-                f"{proposal.title}\n\n{diff}"
+                f"{proposal.title}\n\n{body}\n"
+                f"Commit message:\n{message}\n{diff}"
             )
         if not self.github:
             self.proposals[proposal_id] = proposal
