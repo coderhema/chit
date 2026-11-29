@@ -21,6 +21,15 @@ DURATION = 2.0
 NFRAMES = int(FPS * DURATION)  # 48
 SIZE = 512
 MAX_BYTES = 256 * 1024
+# Opaque pixels must stay well inside the canvas (Telegram crop / visual clip).
+# Pinned limb warps keep the body still; this margin is enforced on every frame.
+SAFE_MARGIN = 24
+BORDER_CHECK = 24
+# Extra inset when placing the still character, so antialias fringes stay inside 24px.
+PLACE_MARGIN = 28
+
+# Max bone-warp angles (degrees) for pinned limb animations. 0 at t=0 and t=1.
+PIN_ANGLE = {"hi": 18.0, "ok": 10.0}
 
 MOMENTS = ["hi", "ok", "think", "work", "yay", "oops", "approve", "sleepy", "heart", "huh"]
 LABELS = {
@@ -118,23 +127,23 @@ def find_eyes(im: Image.Image) -> list[tuple[float, float, float, float]]:
 
 
 def apply_blink(im: Image.Image, eyes, amount: float, color) -> Image.Image:
-    """amount 0 = open, 1 = fully closed."""
-    if amount <= 0.02 or not eyes:
+    """amount 0 = open, 1 = fully closed. Drawn at 2x so the lid edge is antialiased."""
+    if amount <= 0.001 or not eyes:
         return im
-    out = im.copy()
-    draw = ImageDraw.Draw(out)
+    w, h = im.size
+    overlay = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
     for cx, cy, rx, ry in eyes:
-        # eyelid comes down from the top of the eye
         top = cy - ry - 1
         bot = cy - ry + (2 * ry + 2) * amount
-        # slightly wider than the eye so edges are covered
-        box = [cx - rx * 1.15, top, cx + rx * 1.15, bot]
+        box = [2 * (cx - rx * 1.15), 2 * top, 2 * (cx + rx * 1.15), 2 * bot]
         draw.ellipse(box, fill=color)
-        # a faint crease line when nearly closed
         if amount > 0.7:
             y = cy + ry * 0.15
-            draw.arc([cx - rx, y - 3, cx + rx, y + 5], 0, 180, fill=(230, 170, 20, 255), width=2)
-    return out
+            draw.arc([2 * (cx - rx), 2 * (y - 3), 2 * (cx + rx), 2 * (y + 5)],
+                     0, 180, fill=(230, 170, 20, 255), width=3)
+    lid = overlay.resize((w, h), Image.Resampling.BOX)
+    return Image.alpha_composite(im, lid)
 
 
 def transform(im: Image.Image, *, scale_x=1.0, scale_y=1.0, angle=0.0,
@@ -251,6 +260,329 @@ def rotate_limb(im: Image.Image, limb: np.ndarray, pivot: tuple[float, float], a
     return Image.alpha_composite(out, to_im(patch))
 
 
+def _smoothstep(t: np.ndarray | float) -> np.ndarray | float:
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _limb_tip(limb: np.ndarray, pivot: tuple[float, float]) -> tuple[float, float]:
+    ys, xs = np.where(limb)
+    py = pivot[1]
+    tip_i = int(np.argmin(xs.astype(np.float64) + 0.04 * np.abs(ys - py)))
+    return float(xs[tip_i]), float(ys[tip_i])
+
+
+def pin_weight_map(limb: np.ndarray, pivot: tuple[float, float], pin_radius: float = 26.0) -> tuple[np.ndarray, tuple[float, float]]:
+    """Bone weights: 0 along the whole shoulder seam, 1 at the limb tip.
+
+    The pin is a vertical strip at the attachment (not just a disk around the
+    pivot). That keeps the joint from tearing when the top or bottom of the
+    wing swings.
+    """
+    from scipy.ndimage import distance_transform_edt
+
+    h, w = limb.shape
+    px, py = float(pivot[0]), float(pivot[1])
+    tip = _limb_tip(limb, pivot)
+    yy, xx = np.indices((h, w))
+    outside = distance_transform_edt(~limb)
+    mem = _smoothstep((8.0 - outside) / 8.0)
+    # 0 at the vertical shoulder seam, 1 at the tip's x
+    span = max(px - tip[0], 8.0)
+    across = (px - xx) / span
+    # Pin a band at the seam (~10px, plus 18% of the wing width)
+    pin_w = max(12.0 / span, 0.22)
+    along = _smoothstep((across - pin_w) / max(0.25, 1.0 - pin_w))
+    # Never rotate pixels on or to the right of the seam
+    along = np.where(xx >= px - 4, 0.0, along)
+    # Extra pin at the upper and lower attachment creases so they don't open a notch.
+    lys, lxs = np.where(limb)
+    y_top, y_bot = float(lys.min()), float(lys.max())
+    corner = np.exp(-((yy - y_top) / 16.0) ** 2) * np.exp(-((xx - px) / 16.0) ** 2)
+    corner = np.maximum(corner, np.exp(-((yy - y_bot) / 16.0) ** 2) * np.exp(-((xx - px) / 16.0) ** 2))
+    along = along * (1.0 - 0.85 * np.clip(corner, 0, 1))
+    weight = mem * along
+    return weight.astype(np.float32), tip
+
+
+def _bilinear_splat(src: np.ndarray, sy: np.ndarray, sx: np.ndarray,
+                    dest_x: np.ndarray, dest_y: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """Forward-warp selected source pixels with bilinear coverage splat (premultiplied)."""
+    h, w = shape
+    out = np.zeros((h, w, 4), dtype=np.float64)
+    premul = src[sy, sx].astype(np.float64)
+    premul[:, :3] *= (premul[:, 3] / 255.0)[:, None]
+    x0 = np.floor(dest_x).astype(np.int32)
+    y0 = np.floor(dest_y).astype(np.int32)
+    fx = dest_x - x0
+    fy = dest_y - y0
+    for ox, oy, ww in (
+        (0, 0, (1 - fx) * (1 - fy)),
+        (1, 0, fx * (1 - fy)),
+        (0, 1, (1 - fx) * fy),
+        (1, 1, fx * fy),
+    ):
+        x = x0 + ox
+        y = y0 + oy
+        valid = (x >= 0) & (x < w) & (y >= 0) & (y < h) & (ww > 1e-8)
+        if not np.any(valid):
+            continue
+        xv, yv, wv = x[valid], y[valid], ww[valid]
+        np.add.at(out, (yv, xv), premul[valid] * wv[:, None])
+    # un-premultiply; keep splat alpha (coverage-weighted)
+    alpha = np.clip(out[:, :, 3], 0, 255)
+    rgb = out[:, :, :3]
+    nz = alpha > 0.5
+    rgb[nz] = rgb[nz] / (alpha[nz] / 255.0)[:, None]
+    out[:, :, :3] = rgb
+    out[:, :, 3] = alpha
+    return np.clip(np.rint(out), 0, 255).astype(np.uint8)
+
+
+def swing_aabb(limb: np.ndarray, pivot: tuple[float, float], max_angle: float,
+               pin_radius: float = 26.0) -> tuple[int, int, int, int]:
+    """Axis-aligned bounds of the limb after the full pin-warp swing."""
+    weight, _ = pin_weight_map(limb, pivot, pin_radius)
+    ys, xs = np.where(weight > 0.02)
+    px, py = float(pivot[0]), float(pivot[1])
+    wts = weight[ys, xs]
+    dx = xs.astype(np.float64) - px
+    dy = ys.astype(np.float64) - py
+    xs_all = [xs.astype(np.float64)]
+    ys_all = [ys.astype(np.float64)]
+    for sign in (1.0, -1.0):
+        ang = np.deg2rad(sign * max_angle) * wts
+        c, s = np.cos(ang), np.sin(ang)
+        xs_all.append(px + dx * c + dy * s)
+        ys_all.append(py - dx * s + dy * c)
+    xa = np.concatenate(xs_all)
+    ya = np.concatenate(ys_all)
+    return int(np.floor(xa.min())), int(np.floor(ya.min())), int(np.ceil(xa.max())), int(np.ceil(ya.max()))
+
+
+def place_still(im: Image.Image, content_box, margin: int = PLACE_MARGIN) -> Image.Image:
+    """One uniform scale+center of the still character so content_box sits inside margin."""
+    l, t, r, b = content_box
+    avail = SIZE - 2 * margin
+    bw, bh = r - l + 1, b - t + 1
+    scale = min(1.0, avail / bw, avail / bh)
+    new_w, new_h = bw * scale, bh * scale
+    new_l = margin + (avail - new_w) / 2
+    new_t = margin + (avail - new_h) / 2
+    already = (scale >= 0.999 and l >= margin and t >= margin
+               and r <= SIZE - 1 - margin and b <= SIZE - 1 - margin)
+    if already:
+        return im
+    ox = new_l - l * scale
+    oy = new_t - t * scale
+    affine = (1 / scale, 0, -ox / scale, 0, 1 / scale, -oy / scale)
+    out = im.transform((SIZE, SIZE), Image.Transform.AFFINE, affine,
+                       resample=Image.Resampling.BICUBIC)
+    a = arr(out)
+    a[a[:, :, 3] < 8] = 0
+    return to_im(a)
+
+
+def settle_for_swing(im: Image.Image, name: str, max_angle: float,
+                     margin: int = PLACE_MARGIN) -> Image.Image:
+    """Scale the still pose once so the body and the full limb swing stay inside margin."""
+    found = detect_left_limb(im, min_protrude=16 if name == "hi" else 22)
+    box = bbox_of(alpha(im) > 10)
+    if box is None:
+        return im
+    if found:
+        limb, pivot = found
+        sl, st, sr, sb = swing_aabb(limb, pivot, max_angle)
+        box = (min(box[0], sl), min(box[1], st), max(box[2], sr), max(box[3], sb))
+    return place_still(im, box, margin)
+
+
+def _sample_bilinear(src: np.ndarray, sy: np.ndarray, sx: np.ndarray) -> np.ndarray:
+    """Bilinear sample RGBA at floating source coords; out-of-bounds is clear."""
+    h, w = src.shape[:2]
+    out = np.zeros((sy.size, 4), dtype=np.float32)
+    valid = (sx >= 0) & (sy >= 0) & (sx < w - 1) & (sy < h - 1)
+    if not np.any(valid):
+        return out
+    x = sx[valid]
+    y = sy[valid]
+    x0 = np.floor(x).astype(np.int32)
+    y0 = np.floor(y).astype(np.int32)
+    x1, y1 = x0 + 1, y0 + 1
+    fx, fy = (x - x0).astype(np.float32), (y - y0).astype(np.float32)
+    s = src.astype(np.float32)
+    w00 = (1 - fx) * (1 - fy)
+    w10 = fx * (1 - fy)
+    w01 = (1 - fx) * fy
+    w11 = fx * fy
+    out[valid] = (
+        s[y0, x0] * w00[:, None]
+        + s[y0, x1] * w10[:, None]
+        + s[y1, x0] * w01[:, None]
+        + s[y1, x1] * w11[:, None]
+    )
+    return out
+
+
+def _fill_tri(out: np.ndarray, src: np.ndarray, dest: np.ndarray, source: np.ndarray) -> None:
+    """Rasterize one dest triangle, sampling the source triangle."""
+    h, w = out.shape[:2]
+    minx = max(0, int(np.floor(dest[:, 0].min())))
+    maxx = min(w - 1, int(np.ceil(dest[:, 0].max())))
+    miny = max(0, int(np.floor(dest[:, 1].min())))
+    maxy = min(h - 1, int(np.ceil(dest[:, 1].max())))
+    if minx > maxx or miny > maxy:
+        return
+    v0, v1, v2 = dest[0], dest[1], dest[2]
+    den = (v1[1] - v2[1]) * (v0[0] - v2[0]) + (v2[0] - v1[0]) * (v0[1] - v2[1])
+    if abs(den) < 1e-8:
+        return
+    xs = np.arange(minx, maxx + 1)
+    ys = np.arange(miny, maxy + 1)
+    xx, yy = np.meshgrid(xs, ys)
+    # Test pixel centers so adjacent triangles share a cover and don't crack.
+    px_ = xx.astype(np.float64) + 0.5
+    py_ = yy.astype(np.float64) + 0.5
+    a = ((v1[1] - v2[1]) * (px_ - v2[0]) + (v2[0] - v1[0]) * (py_ - v2[1])) / den
+    b = ((v2[1] - v0[1]) * (px_ - v2[0]) + (v0[0] - v2[0]) * (py_ - v2[1])) / den
+    c = 1.0 - a - b
+    mask = (a >= -1e-5) & (b >= -1e-5) & (c >= -1e-5)
+    if not mask.any():
+        return
+    sx = a[mask] * source[0, 0] + b[mask] * source[1, 0] + c[mask] * source[2, 0]
+    sy = a[mask] * source[0, 1] + b[mask] * source[1, 1] + c[mask] * source[2, 1]
+    sampled = _sample_bilinear(src, sy, sx)
+    # don't paint empty source into dest
+    keep = sampled[:, 3] >= 4
+    if not keep.any():
+        return
+    yy_m = yy[mask][keep]
+    xx_m = xx[mask][keep]
+    out[yy_m, xx_m] = sampled[keep]
+
+
+def _box_down2(img: np.ndarray) -> np.ndarray:
+    """2x2 premultiplied box filter, 2x RGBA -> 1x."""
+    h, w = img.shape[:2]
+    premul = img.astype(np.float32, copy=True)
+    premul[:, :, :3] *= (premul[:, :, 3:4] / 255.0)
+    down = premul.reshape(h // 2, 2, w // 2, 2, 4).mean(axis=(1, 3))
+    alpha = down[:, :, 3]
+    nz = alpha > 0.5
+    down[nz, :3] /= (alpha[nz] / 255.0)[:, None]
+    down[~nz] = 0
+    return down
+
+
+def _close_alpha_holes(img: np.ndarray) -> np.ndarray:
+    """Inpaint 1px cracks whose opposite neighbours are both opaque."""
+    out = img.copy()
+    for _ in range(2):
+        a = out[:, :, 3]
+        hole = a < 4
+        for axis in (0, 1):
+            prev = np.roll(out, 1, axis=axis)
+            nxt = np.roll(out, -1, axis=axis)
+            mid = hole & (prev[:, :, 3] > 128) & (nxt[:, :, 3] > 128)
+            if mid.any():
+                out[mid] = (prev[mid].astype(np.float32) + nxt[mid].astype(np.float32)) * 0.5
+    return out
+
+
+def _forward_mesh_warp(src: np.ndarray, weight: np.ndarray, pivot: tuple[float, float],
+                       angle: float, cell: int = 3, scale: int = 2) -> np.ndarray:
+    """Puppet-mesh warp: deform a grid around the pinned shoulder and rasterize.
+
+    Rasterizes at `scale` (default 2x) and box-filters back to 1x so the
+    moving outline is antialiased and doesn't sparkle from frame to frame.
+    Even a 0° warp goes through this path so the rest pose matches its
+    neighbors (no snap back to the unfiltered original).
+    """
+    h, w = src.shape[:2]
+    out = np.zeros((h * scale, w * scale, 4), dtype=np.float32)
+    ys, xs = np.where(weight > 0.01)
+    if len(xs) == 0:
+        return np.zeros((h, w, 4), dtype=np.float32)
+    px, py = float(pivot[0]), float(pivot[1])
+    theta = np.deg2rad(angle)
+    x0, x1 = max(0, int(xs.min()) - cell), min(w - 1, int(xs.max()) + cell)
+    y0, y1 = max(0, int(ys.min()) - cell), min(h - 1, int(ys.max()) + cell)
+    gx = np.unique(np.clip(np.append(np.arange(x0, x1 + 1, cell), x1), 0, w - 1))
+    gy = np.unique(np.clip(np.append(np.arange(y0, y1 + 1, cell), y1), 0, h - 1))
+    grid_x, grid_y = np.meshgrid(gx, gy)
+    wts = weight[grid_y, grid_x]
+    ang = wts * theta
+    c, s = np.cos(ang), np.sin(ang)
+    dx, dy = grid_x.astype(np.float64) - px, grid_y.astype(np.float64) - py
+    # Dest is in the supersampled pixel grid; source stays in 1x coordinates.
+    dest_x = (px + dx * c + dy * s) * scale
+    dest_y = (py - dx * s + dy * c) * scale
+    for iy in range(len(gy) - 1):
+        for ix in range(len(gx) - 1):
+            if (wts[iy, ix] + wts[iy, ix + 1] + wts[iy + 1, ix] + wts[iy + 1, ix + 1]) < 0.01:
+                continue
+            src_q = np.array([
+                [gx[ix], gy[iy]],
+                [gx[ix + 1], gy[iy]],
+                [gx[ix + 1], gy[iy + 1]],
+                [gx[ix], gy[iy + 1]],
+            ], dtype=np.float64)
+            dst_q = np.array([
+                [dest_x[iy, ix], dest_y[iy, ix]],
+                [dest_x[iy, ix + 1], dest_y[iy, ix + 1]],
+                [dest_x[iy + 1, ix + 1], dest_y[iy + 1, ix + 1]],
+                [dest_x[iy + 1, ix], dest_y[iy + 1, ix]],
+            ], dtype=np.float64)
+            _fill_tri(out, src, dst_q[[0, 1, 2]], src_q[[0, 1, 2]])
+            _fill_tri(out, src, dst_q[[0, 2, 3]], src_q[[0, 2, 3]])
+    out = _close_alpha_holes(out)
+    if scale == 2:
+        return _box_down2(out)
+    if scale == 1:
+        return out
+    # fallback
+    im = to_im(np.clip(np.rint(out), 0, 255).astype(np.uint8))
+    im = im.resize((w, h), Image.Resampling.BOX)
+    return arr(im).astype(np.float32)
+
+
+def make_pin_base(im: Image.Image, limb: np.ndarray, weight: np.ndarray,
+                  pivot: tuple[float, float]) -> Image.Image:
+    """Still body with the moving limb softly erased.
+
+    A feathered fade (not a hard mask cut) hides the original wing so the
+    warped layer can replace it without a flickering seam or double edge.
+    """
+    a = arr(im).astype(np.float32)
+    fade = _smoothstep((weight - 0.04) / 0.18)
+    a[:, :, 3] *= (1.0 - fade)
+    a[a[:, :, 3] < 1] = 0
+    return to_im(np.clip(np.rint(a), 0, 255).astype(np.uint8))
+
+
+def pin_warp_limb(im: Image.Image, limb: np.ndarray, pivot: tuple[float, float],
+                  angle: float, pin_radius: float = 26.0,
+                  weight: np.ndarray | None = None,
+                  base: Image.Image | None = None) -> Image.Image:
+    """Puppet-warp only the limb around a pinned shoulder; the body is unchanged.
+
+    A mesh over the wing is deformed around the joint (weight 0 on the shoulder
+    seam, 1 at the tip) and rasterized, so the wing stays solid. Angle is
+    degrees, PIL-style CCW.
+    """
+    a = arr(im)
+    if weight is None:
+        weight, _ = pin_weight_map(limb, pivot, pin_radius)
+    if base is None:
+        base = make_pin_base(im, limb, weight, pivot)
+
+    # Always resample (even at 0°) so the rest pose doesn't snap back to the
+    # unfiltered original. 2x raster + box downsample keeps the outline stable.
+    warped = _forward_mesh_warp(a, weight, pivot, angle, cell=3, scale=2)
+    warped_im = to_im(np.clip(np.rint(warped), 0, 255).astype(np.uint8))
+    return Image.alpha_composite(base, warped_im)
+
+
 def extract_color_blob(im: Image.Image, pred) -> tuple[Image.Image, Image.Image, tuple[float, float]]:
     """Return (base with blob removed + filled, blob layer, center)."""
     a = arr(im)
@@ -322,23 +654,32 @@ def bob_scales(t: float, amp=0.045) -> tuple[float, float, float]:
 # --- per-moment animations -------------------------------------------------
 
 def anim_hi(im, t, ctx):
-    sx, sy, dy = bob_scales(t, 0.03)
+    # Body is pinned. Only the wing is puppet-warped around the shoulder.
     limb, pivot = ctx["limb"]
-    angle = 13 * math.sin(2 * math.pi * t)  # wave
-    posed = rotate_limb(im, limb, pivot, angle) if limb is not None else im
+    angle = PIN_ANGLE["hi"] * math.sin(2 * math.pi * t)
+    posed = im
+    if limb is not None:
+        posed = pin_warp_limb(
+            im, limb, pivot, angle,
+            weight=ctx.get("pin_weight"),
+            base=ctx.get("pin_base"),
+        )
     posed = apply_blink(posed, ctx["eyes"], blink_amount(t), ctx["color"])
-    return transform(posed, scale_x=sx, scale_y=sy, dy=dy)
+    return posed
 
 
 def anim_ok(im, t, ctx):
-    sx, sy, dy = bob_scales(t, 0.04)
-    # a little proud nod
-    ang = 4 * math.sin(2 * math.pi * t)
-    posed = apply_blink(im, ctx["eyes"], blink_amount(t, at=0.4), ctx["color"])
-    if ctx.get("limb"):
-        limb, pivot = ctx["limb"]
-        posed = rotate_limb(posed, limb, pivot, 8 * math.sin(2 * math.pi * t + 0.4))
-    return transform(posed, scale_x=sx, scale_y=sy, angle=ang, dy=dy)
+    # Body is pinned. The thumb/wing gets a small nodding warp, no whole-body bob.
+    limb, pivot = ctx["limb"]
+    posed = im
+    if limb is not None:
+        posed = pin_warp_limb(
+            im, limb, pivot, PIN_ANGLE["ok"] * math.sin(2 * math.pi * t),
+            weight=ctx.get("pin_weight"),
+            base=ctx.get("pin_base"),
+        )
+    posed = apply_blink(posed, ctx["eyes"], blink_amount(t, at=0.4), ctx["color"])
+    return posed
 
 
 def anim_think(im, t, ctx):
@@ -518,6 +859,9 @@ def prepare_ctx(name: str, im: Image.Image) -> dict:
         found = detect_left_limb(im, min_protrude=16 if name == "hi" else 22)
         if found:
             ctx["limb"] = found
+            limb, pivot = found
+            ctx["pin_weight"], ctx["pin_tip"] = pin_weight_map(limb, pivot)
+            ctx["pin_base"] = make_pin_base(im, limb, ctx["pin_weight"], pivot)
     if name == "oops":
         def pred(a):
             r, g, b, al = a[:, :, 0], a[:, :, 1], a[:, :, 2], a[:, :, 3]
@@ -529,6 +873,94 @@ def prepare_ctx(name: str, im: Image.Image) -> dict:
             return (al > 180) & (r > 160) & (g < 100) & (b < 100)
         ctx["heart"] = extract_color_blob(im, pred)
     return ctx
+
+
+
+def frame_bbox(im: Image.Image, thresh: int = 10):
+    a = alpha(im)
+    return bbox_of(a > thresh)
+
+
+def union_bbox(frames: list[Image.Image], thresh: int = 10):
+    box = None
+    for im in frames:
+        bb = frame_bbox(im, thresh)
+        if bb is None:
+            continue
+        if box is None:
+            box = list(bb)
+        else:
+            box[0] = min(box[0], bb[0])
+            box[1] = min(box[1], bb[1])
+            box[2] = max(box[2], bb[2])
+            box[3] = max(box[3], bb[3])
+    return tuple(box) if box else None
+
+
+def fit_frames(frames: list[Image.Image], margin: int = SAFE_MARGIN) -> list[Image.Image]:
+    """One uniform scale+translate so every frame's opaque pixels stay inside `margin`."""
+    box = union_bbox(frames)
+    if box is None:
+        return frames
+    l, t, r, b = box
+    avail = SIZE - 2 * margin
+    bw, bh = r - l + 1, b - t + 1
+    scale = min(1.0, avail / bw, avail / bh)
+    # Target: centered in the safe square.
+    new_w, new_h = bw * scale, bh * scale
+    new_l = margin + (avail - new_w) / 2
+    new_t = margin + (avail - new_h) / 2
+    already_safe = (scale >= 0.999 and l >= margin and t >= margin
+                    and r <= SIZE - 1 - margin and b <= SIZE - 1 - margin)
+    if already_safe:
+        return frames
+    ox = new_l - l * scale
+    oy = new_t - t * scale
+    # output (x,y) <- input ((x-ox)/scale, (y-oy)/scale)
+    affine = (1 / scale, 0, -ox / scale, 0, 1 / scale, -oy / scale)
+    fitted = []
+    for im in frames:
+        out = im.transform((SIZE, SIZE), Image.Transform.AFFINE, affine,
+                           resample=Image.Resampling.BICUBIC)
+        # BICUBIC can leave a faint fringe; zero almost-clear pixels.
+        a = arr(out)
+        a[a[:, :, 3] < 8] = 0
+        fitted.append(to_im(a))
+    return fitted
+
+
+def border_hits(im: Image.Image, margin: int = BORDER_CHECK, thresh: int = 10) -> dict:
+    a = alpha(im)
+    border = np.zeros(a.shape, dtype=bool)
+    border[:margin, :] = True
+    border[-margin:, :] = True
+    border[:, :margin] = True
+    border[:, -margin:] = True
+    hit = (a > thresh) & border
+    edges = []
+    if hit[:margin, :].any():
+        edges.append("top")
+    if hit[-margin:, :].any():
+        edges.append("bottom")
+    if hit[:, :margin].any():
+        edges.append("left")
+    if hit[:, -margin:].any():
+        edges.append("right")
+    return {"count": int(hit.sum()), "edges": edges, "bbox": frame_bbox(im, thresh)}
+
+
+def assert_safe_frames(frames: list[Image.Image], name: str, margin: int = BORDER_CHECK) -> None:
+    bad = []
+    for i, im in enumerate(frames):
+        info = border_hits(im, margin)
+        if info["count"]:
+            bad.append((i, info))
+    if bad:
+        raise RuntimeError(
+            f"{name}: {len(bad)}/{len(frames)} frames have opaque pixels in the outer {margin}px "
+            f"(e.g. frame {bad[0][0]} hits={bad[0][1]['count']} edges={bad[0][1]['edges']})"
+        )
+    print(f"    border check ok: {len(frames)} frames, no pixels in outer {margin}px")
 
 
 def encode_webm(frame_dir: Path, dest: Path, crf: int) -> None:
@@ -549,6 +981,12 @@ def encode_webm(frame_dir: Path, dest: Path, crf: int) -> None:
 
 def render_moment(name: str) -> Path:
     im = load(name)
+    if name in PIN_ANGLE:
+        # Scale the still character once (no per-frame zoom or shift).
+        before = bbox_of(alpha(im) > 10)
+        im = settle_for_swing(im, name, PIN_ANGLE[name], PLACE_MARGIN)
+        after = bbox_of(alpha(im) > 10)
+        print(f"    still place: {before} -> {after}")
     ctx = prepare_ctx(name, im)
     fn = ANIMS[name]
     frame_dir = FRAME_ROOT / name
@@ -557,6 +995,12 @@ def render_moment(name: str) -> Path:
             p.unlink()
     frame_dir.mkdir(parents=True, exist_ok=True)
     print(f"  {name}: eyes={len(ctx['eyes'])} limb={ctx['limb'][0] is not None if isinstance(ctx['limb'], tuple) else False}")
+    # Seamless loop: t=0 and t=1 must be the same pose (angle 0, no blink).
+    a0, a1 = arr(fn(im, 0.0, ctx)), arr(fn(im, 1.0, ctx))
+    if not np.array_equal(a0, a1):
+        diff = int(np.abs(a0.astype(np.int16) - a1.astype(np.int16)).max())
+        raise RuntimeError(f"{name}: t=0 and t=1 frames differ (max channel delta {diff})")
+    frames = []
     for i in range(NFRAMES):
         t = i / NFRAMES
         frame = fn(im, t, ctx)
@@ -564,6 +1008,20 @@ def render_moment(name: str) -> Path:
             canvas = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
             canvas.paste(frame, (0, 0), frame)
             frame = canvas
+        frames.append(frame)
+    box = union_bbox(frames)
+    print(f"    union bbox: {box}")
+    # Safety only: for pinned moments the still place should already be inside.
+    if name not in PIN_ANGLE:
+        print(f"    union bbox before fit: {box}")
+        frames = fit_frames(frames, SAFE_MARGIN)
+        print(f"    union bbox after fit:  {union_bbox(frames)}")
+    elif box is not None:
+        l, t_, r, b = box
+        mins = (l, t_, SIZE - 1 - r, SIZE - 1 - b)
+        print(f"    min margins LTRB: {mins}")
+    assert_safe_frames(frames, name, BORDER_CHECK)
+    for i, frame in enumerate(frames):
         frame.save(frame_dir / f"{i:03d}.png")
     dest = WEBM_DIR / f"{name}.webm"
     # try a few CRFs to stay under 256KB without looking mushy
@@ -642,11 +1100,17 @@ def contact_preview(moments: list[str]) -> None:
     print("gif", gif_path, gif_path.stat().st_size)
 
 
-def main() -> None:
+def main(moments: list[str] | None = None) -> None:
+    import sys
+    moments = moments or (sys.argv[1:] if sys.argv[1:] else MOMENTS)
+    for name in moments:
+        if name not in ANIMS:
+            raise SystemExit(f"unknown moment {name!r}; choose from {MOMENTS}")
     FRAME_ROOT.mkdir(parents=True, exist_ok=True)
-    for name in MOMENTS:
+    for name in moments:
         render_moment(name)
-    contact_preview(MOMENTS)
+    if moments == MOMENTS:
+        contact_preview(MOMENTS)
     print("done")
 
 

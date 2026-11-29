@@ -11,70 +11,70 @@
   "stickers": {
     "hi": {
       "emoji": "\ud83d\udc4b",
-      "file_id": "CAACAgQAAxUAAWsLMxHjUczPhRLju9mGY9HITJMIAAJyIAACQiJYUHmTPZ_f2e19PQQ",
+      "file_id": "CAACAgQAAxUAAWsL2fJjorLx-D1ba7Z9B76TtzDnAALyHgACJhFhUB4WqkJaBwOUPQQ",
       "file": "stickers/webm/hi.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2mmvlsAATq3Q1457GC4WLVCDQACVSAAAoTQWVAZhT8z20K0TD0E",
       "file_static": "stickers/webp/hi.webp"
     },
     "ok": {
       "emoji": "\ud83d\udc4d",
-      "file_id": "CAACAgQAAxUAAWsLMxEXw5WPvZr3gTgEfMCZ0byFAALNIQACDLlZUFhf8HE74mX6PQQ",
+      "file_id": "CAACAgQAAxkDAAMeawux5nommAxBI7HaM6Z1Oi6NpXQAAs0hAAIMuVlQWF_wcTviZfo9BA",
       "file": "stickers/webm/ok.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2niWt0Gf0JV5_LRnaWXQlJgAAJ9JAACigpYULHrKvkdlPLOPQQ",
       "file_static": "stickers/webp/ok.webp"
     },
     "think": {
       "emoji": "\ud83e\udd14",
-      "file_id": "CAACAgQAAxUAAWsLMxEoicb0oLgQbIeIuvdXbvLYAAIHIgACMmxgUNVGUs_T9lNtPQQ",
+      "file_id": "CAACAgQAAxUAAWsL2XVrke9QHhhV0I6QLuqTom4XAAIHIgACMmxgUNVGUs_T9lNtPQQ",
       "file": "stickers/webm/think.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2k-3KfOnK_fGkHTSR48xEaZAAJxIgACVYxYUNoHAlbzhvXIPQQ",
       "file_static": "stickers/webp/think.webp"
     },
     "work": {
       "emoji": "\ud83d\udcbb",
-      "file_id": "CAACAgQAAxUAAWsLMxFlY6_4rGHUL5exqdZ8okS5AAJvJwACjlpZUCWfXJwjnvtZPQQ",
+      "file_id": "CAACAgQAAxUAAWsL2XWVMoPkRZvDObf4FxPADI21AAJvJwACjlpZUCWfXJwjnvtZPQQ",
       "file": "stickers/webm/work.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2lHZCpH8wGdOeLpnlGJ8kxpAAKcHgACIzVYUNQ3OreoATWBPQQ",
       "file_static": "stickers/webp/work.webp"
     },
     "yay": {
       "emoji": "\ud83c\udf89",
-      "file_id": "CAACAgQAAxUAAWsLMxHUfu1joyL0qlYMe29XohgUAAI0HwAC5CthUGmZAAE08oUZwj0E",
+      "file_id": "CAACAgQAAxUAAWsL2XWNjWK7k-qecc-tR1dOZqRNAAI0HwAC5CthUGmZAAE08oUZwj0E",
       "file": "stickers/webm/yay.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2mWCb-GhlF4FBILHpz9kezfAAK1IgACpjZZUOa-TaoRn5zVPQQ",
       "file_static": "stickers/webp/yay.webp"
     },
     "oops": {
       "emoji": "\ud83d\ude05",
-      "file_id": "CAACAgQAAxUAAWsLMxGnQtVDWvT9JaIIukZS0zSZAALkIQACdpBYUEh4MMYf-tlQPQQ",
+      "file_id": "CAACAgQAAxUAAWsL2XXqsfgFFWAGA99w0eIEQR7vAALkIQACdpBYUEh4MMYf-tlQPQQ",
       "file": "stickers/webm/oops.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2m0IXWZWlWi10GXDM4mC1gWAAJ1IQACWpJYUFmRQjlCP5qYPQQ",
       "file_static": "stickers/webp/oops.webp"
     },
     "approve": {
       "emoji": "\u2705",
-      "file_id": "CAACAgQAAxUAAWsLMxF_D18i2fn8-sdBMa_5Rd0dAAL-IQACIVpZUKp-Jttk-b-APQQ",
+      "file_id": "CAACAgQAAxUAAWsL2XWvuGmDBnmlZnXw8VeFNjbPAAL-IQACIVpZUKp-Jttk-b-APQQ",
       "file": "stickers/webm/approve.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2mHJt6gHLWoXTM87GLx8zCZAALUIgACII1ZUPFO0SZuer7tPQQ",
       "file_static": "stickers/webp/approve.webp"
     },
     "sleepy": {
       "emoji": "\ud83d\ude34",
-      "file_id": "CAACAgQAAxUAAWsLMxEYawwnvhEcPlSVaffsn0W2AAJIIAACCQxZUEr5oQiSb9pEPQQ",
+      "file_id": "CAACAgQAAxUAAWsL2XVyBzJP4Z-20mhh0OZA8K9kAAJIIAACCQxZUEr5oQiSb9pEPQQ",
       "file": "stickers/webm/sleepy.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2mTYcJ48AfJ4r0hjPpvT858AAKCHwACtaFYUDCCcdh7UtvwPQQ",
       "file_static": "stickers/webp/sleepy.webp"
     },
     "heart": {
       "emoji": "\u2764\ufe0f",
-      "file_id": "CAACAgQAAxUAAWsLMxEsQcsH7dZmV-8aMlhYCMA9AAJ_PgACu0xZUICllmxiWEOHPQQ",
+      "file_id": "CAACAgQAAxUAAWsL2XUkTw7HWdu3EeCQbtCt2Gu0AAJ_PgACu0xZUICllmxiWEOHPQQ",
       "file": "stickers/webm/heart.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2k_k3w4Ftdy_R5byh0nYBhAAAI9IQACfb5ZUMTLaAni6wbRPQQ",
       "file_static": "stickers/webp/heart.webp"
     },
     "huh": {
       "emoji": "\ud83d\ude15",
-      "file_id": "CAACAgQAAxUAAWsLMxGI-zW9FYrPPBZX4qiKgCrRAALEHQAClD9gUP7D2gSDkBQzPQQ",
+      "file_id": "CAACAgQAAxUAAWsL2XXuarC9Q7UnzV8djGk-a84gAALEHQAClD9gUP7D2gSDkBQzPQQ",
       "file": "stickers/webm/huh.webm",
       "file_id_static": "CAACAgQAAxUAAWsLL2mp9MQZqZLM5Ru54gE2_qV_AAKXHgAC2tVhUHLdB_yJ5tVWPQQ",
       "file_static": "stickers/webp/huh.webp"
