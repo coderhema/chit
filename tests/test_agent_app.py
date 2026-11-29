@@ -27,7 +27,7 @@ class ScriptedLLM:
         self.replies = list(replies)
         self.seen = []
 
-    def chat(self, messages, tools=None):
+    def chat(self, messages, tools=None, max_tokens=None, model=None):
         self.seen.append(messages)
         return self.replies.pop(0)
 

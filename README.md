@@ -9,7 +9,7 @@ away, **Full diff** shows every line. Nothing gets published unless you tap Appr
 
 Chit keeps **notes for each project** that survive the Sprite going to sleep. It reads them
 back at the start of every task and adds to them at the end. Replies are kept to a few
-plain lines so it works on mobile data.
+plain lines so it works on mobile data. Telegram gets a typing indicator right away; greetings and short small talk use a faster model (`FAST_CHAT_MODEL`, default Poolside Laguna) so they don't wait on a reasoning model. Coding tasks still use the model chosen with `/model`.
 
 Built for [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/) by someone who writes code
 from a phone and a Chromebook.

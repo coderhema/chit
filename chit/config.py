@@ -56,6 +56,8 @@ class Config:
     llm_model: str = "moonshotai/kimi-k3.1-pro"
     embed_model: str = "snowflake/arctic-embed-l"
     mock_llm: bool = False
+    # Small/fast model for greetings and short small talk (not coding tasks).
+    fast_chat_model: str = "poolside/laguna-xs-2.1"
 
     # GitHub (OAuth connector)
     github_api_url: str = ""
@@ -101,6 +103,8 @@ class Config:
             llm_model=g("LLM_MODEL", cls.llm_model),
             embed_model=g("EMBED_MODEL", cls.embed_model),
             mock_llm=_flag(g("MOCK_LLM", "")),
+            fast_chat_model=g("FAST_CHAT_MODEL", cls.fast_chat_model).strip()
+            or cls.fast_chat_model,
             github_api_url=g("GITHUB_API_URL", "").rstrip("/"),
             github_token=g("GITHUB_TOKEN", ""),
             memory_backend=g("MEMORY_BACKEND", cls.memory_backend).lower(),

@@ -19,11 +19,47 @@ from .limits import GuestLimits
 from .memory import LocalMemory, Memory, NoMemory, PineconeMemory
 from .policy import GuestPolicy
 from .stickers import (REACTION_EMOJI, StickerPolicy, classify_reply, classify_user,
-                       load_pack, pack_meta)
+                       is_plain_chat, load_pack, pack_meta)
 from .tools import Toolbox
 from .workspace import Workspace
 
 log = logging.getLogger(__name__)
+
+# Telegram shows "typing" for about 5s; refresh a bit sooner.
+TYPING_PULSE = 4.0
+PLAIN_CHAT_MAX_TOKENS = 256
+
+
+class TypingPulse:
+    """Send sendChatAction=typing immediately and keep it alive until stop()."""
+
+    def __init__(self, messenger: "Messenger", chat_id: int, interval: float = TYPING_PULSE):
+        self.messenger = messenger
+        self.chat_id = chat_id
+        self.interval = interval
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> "TypingPulse":
+        try:
+            self.messenger.send_typing(self.chat_id)
+        except Exception:
+            pass
+        self._thread = threading.Thread(target=self._run, name=f"typing-{self.chat_id}",
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self.messenger.send_typing(self.chat_id)
+            except Exception:
+                return
+
+    def stop(self) -> None:
+        self._stop.set()
+
 
 OWNER_HELP = """Chit: your coding agent on a Fly.io Sprite.
 
@@ -96,14 +132,18 @@ class ConsoleMessenger:
         self.cards: list[tuple[int, str, list[tuple[str, str]]]] = []
         self.stickers: list[tuple[int, str]] = []
         self.reactions: list[tuple[int, int, str]] = []
+        self.typings: list[int] = []
+        self.events: list[str] = []
 
     def send_message(self, chat_id: int, text: str) -> None:
+        self.events.append("message")
         self.sent.append((chat_id, text))
         if not self.quiet:
             print(f"\n[bot -> {chat_id}]\n{text}\n")
 
     def send_card(self, chat_id: int, text: str, buttons: list[tuple],
                   per_row: int | None = None) -> None:
+        self.events.append("card")
         self.sent.append((chat_id, text))
         self.cards.append((chat_id, text, buttons))
         labels = "  ".join(
@@ -115,14 +155,17 @@ class ConsoleMessenger:
         pass
 
     def send_typing(self, chat_id: int) -> None:
-        pass
+        self.events.append("typing")
+        self.typings.append(chat_id)
 
     def send_sticker(self, chat_id: int, file_id: str) -> None:
+        self.events.append("sticker")
         self.stickers.append((chat_id, file_id))
         if not self.quiet:
             print(f"\n[bot sticker -> {chat_id}] {file_id}\n")
 
     def set_message_reaction(self, chat_id: int, message_id: int, emoji: str) -> None:
+        self.events.append("reaction")
         self.reactions.append((chat_id, message_id, emoji))
 
 
@@ -345,15 +388,21 @@ class App:
             return
 
         lock = self._locks.setdefault(chat_id, threading.Lock())
+        pulse = TypingPulse(self.messenger, chat_id)
         with lock, sprite.hold(f"chat-{chat_id}"):
-            self.sticker_policy.begin_turn(chat_id)
-            self._maybe_react(chat_id, message_id, text)
-            reply, kind = self._respond(chat_id, text)
-            self._maybe_sticker(chat_id, classify_reply(text, reply, kind))
-            if reply:
-                self.messenger.send_message(chat_id, reply)
-            self._send_new_cards(chat_id)
-            self.sticker_policy.end_turn(chat_id)
+            sprite.keep_awake()
+            pulse.start()
+            try:
+                self.sticker_policy.begin_turn(chat_id)
+                self._maybe_react(chat_id, message_id, text)
+                reply, kind = self._respond(chat_id, text)
+                if reply:
+                    self.messenger.send_message(chat_id, reply)
+                self._send_new_cards(chat_id)
+                self._maybe_sticker(chat_id, classify_reply(text, reply, kind))
+                self.sticker_policy.end_turn(chat_id)
+            finally:
+                pulse.stop()
 
     def _send_new_cards(self, chat_id: int) -> None:
         toolbox = self._agent_for(chat_id).toolbox
@@ -410,17 +459,23 @@ class App:
         handler = handlers[action]
         self.messenger.answer_callback(callback_id, ack)
         lock = self._locks.setdefault(chat_id, threading.Lock())
+        pulse = TypingPulse(self.messenger, chat_id)
         with lock, sprite.hold(f"chat-{chat_id}"):
+            sprite.keep_awake()
+            pulse.start()
             try:
-                result = handler(proposal_id)
-            except Exception as exc:
-                log.exception("callback %s failed", action)
-                result = f"Failed: {exc}"
-            kind = {APPROVE: "callback_approve", REJECT: "callback_reject", DIFF: "callback_diff"}[action]
-            self.sticker_policy.begin_turn(chat_id)
-            self._maybe_sticker(chat_id, classify_reply("", result, kind))
-            self.messenger.send_message(chat_id, result)
-            self.sticker_policy.end_turn(chat_id)
+                try:
+                    result = handler(proposal_id)
+                except Exception as exc:
+                    log.exception("callback %s failed", action)
+                    result = f"Failed: {exc}"
+                kind = {APPROVE: "callback_approve", REJECT: "callback_reject", DIFF: "callback_diff"}[action]
+                self.sticker_policy.begin_turn(chat_id)
+                self.messenger.send_message(chat_id, result)
+                self._maybe_sticker(chat_id, classify_reply("", result, kind))
+                self.sticker_policy.end_turn(chat_id)
+            finally:
+                pulse.stop()
 
     def _respond(self, chat_id: int, text: str) -> tuple[str, str]:
         role = self.role(chat_id)
@@ -475,13 +530,6 @@ class App:
             if reason:
                 return reason, "error"
             self.limits.consume(chat_id)
-        try:
-            self.messenger.send_typing(chat_id)
-        except Exception:  # typing indicator is best-effort
-            pass
-        if classify_user(text) not in {"hi", "heart"}:
-            self._maybe_sticker(chat_id, "work")
-
         def on_tool(name: str) -> None:
             try:
                 self.messenger.send_typing(chat_id)
@@ -489,8 +537,18 @@ class App:
                 pass
 
         extra = GUEST_SYSTEM if role == "guest" else ""
+        kwargs: dict = {"on_tool": on_tool, "extra_system": extra}
+        if is_plain_chat(text):
+            kwargs["tools"] = []
+            kwargs["max_tokens"] = PLAIN_CHAT_MAX_TOKENS
+            kwargs["max_steps"] = 1
+            fast = self.cfg.fast_chat_model
+            if (fast and not self.cfg.mock_llm and isinstance(self._llm, LLM)
+                    and fast != self.current_model()):
+                kwargs["model"] = fast
+                log.info("plain chat: using fast model %s", fast)
         try:
-            return agent.handle(chat_id, text, on_tool, extra_system=extra), "agent"
+            return agent.handle(chat_id, text, **kwargs), "agent"
         except Exception as exc:
             log.exception("agent failed")
             return f"Something went wrong: {exc}", "error"
@@ -536,6 +594,7 @@ class App:
         return result
 
     def handle_update_async(self, update: dict) -> None:
+        sprite.keep_awake()
         threading.Thread(target=self._safe_handle, args=(update,), daemon=True).start()
 
     def _safe_handle(self, update: dict) -> None:

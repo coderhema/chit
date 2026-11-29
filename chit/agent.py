@@ -31,7 +31,8 @@ MAX_NOTE = 220
 
 
 class ChatModel(Protocol):
-    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict: ...
+    def chat(self, messages: list[dict], tools: list[dict] | None = None,
+             max_tokens: int | None = None, model: str | None = None) -> dict: ...
 
 
 class Agent:
@@ -71,7 +72,9 @@ class Agent:
             except Exception as exc:
                 log.warning("remember failed for %s: %s", repo, exc)
 
-    def handle(self, chat_id: int, text: str, on_tool=None, extra_system: str = "") -> str:
+    def handle(self, chat_id: int, text: str, on_tool=None, extra_system: str = "",
+               tools: list[dict] | None = None, max_tokens: int | None = None,
+               max_steps: int | None = None, model: str | None = None) -> str:
         history = self.history.setdefault(chat_id, [])
         history.append({"role": "user", "content": text})
         system = SYSTEM_PROMPT
@@ -81,13 +84,19 @@ class Agent:
         if notes:
             system += "\n\n" + notes
         messages = [{"role": "system", "content": system}, *history[-12:]]
-        tools = self.toolbox.specs()
+        use_tools = self.toolbox.specs() if tools is None else tools
         self.toolbox.touched_repos.clear()
+        steps = self.max_steps if max_steps is None else max_steps
 
         reply = None
-        for _ in range(self.max_steps):
-            msg = self.llm.chat(messages, tools)
+        t_all = time.perf_counter()
+        for step in range(steps):
+            t0 = time.perf_counter()
+            msg = self.llm.chat(messages, use_tools or None,
+                                max_tokens=max_tokens, model=model)
             calls = msg.get("tool_calls") or []
+            log.info("agent step %s/%s %.2fs tool_calls=%s",
+                     step + 1, steps, time.perf_counter() - t0, len(calls))
             if not calls:
                 reply = (msg.get("content") or "").strip() or "Done."
                 break
@@ -97,12 +106,15 @@ class Agent:
                 fn = call["function"]
                 if on_tool:
                     on_tool(fn["name"])
+                t_tool = time.perf_counter()
                 log.info("tool %s %s", fn["name"], (fn.get("arguments") or "")[:200])
                 result = self.toolbox.call(fn["name"], fn.get("arguments") or "{}")
+                log.info("tool %s done %.2fs", fn["name"], time.perf_counter() - t_tool)
                 messages.append({"role": "tool", "tool_call_id": call.get("id", fn["name"]),
                                  "content": result})
         if reply is None:
             reply = "I hit my step limit. Last result:\n" + messages[-1]["content"][:600]
+        log.info("agent handle %.2fs steps_budget=%s", time.perf_counter() - t_all, steps)
 
         history.append({"role": "assistant", "content": reply})
         if self.toolbox.touched_repos:
@@ -122,7 +134,8 @@ class MockLLM:
     | remember <project>: <note> | recall <project> [query] | diff <repo>
     | write <repo> <path> <content> | propose <repo> <title>."""
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+    def chat(self, messages: list[dict], tools: list[dict] | None = None,
+             max_tokens: int | None = None, model: str | None = None) -> dict:
         last = messages[-1]
         if last["role"] == "tool":
             return {"role": "assistant", "content": f"[mock] Tool result:\n{last['content']}"}

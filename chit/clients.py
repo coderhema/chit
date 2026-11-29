@@ -3,9 +3,13 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any
 
 from .http import JsonClient, Transport, urllib_transport
+
+log = logging.getLogger(__name__)
 
 TELEGRAM_LIMIT = 4000
 
@@ -88,14 +92,27 @@ class LLM(JsonClient):
         self.model = model
         self.embed_model = embed_model
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
-        body: dict[str, Any] = {"model": self.model, "messages": messages,
-                                "temperature": 0.2, "max_tokens": 4096}
+    def chat(self, messages: list[dict], tools: list[dict] | None = None,
+             max_tokens: int | None = None, model: str | None = None) -> dict:
+        use_model = model or self.model
+        body: dict[str, Any] = {"model": use_model, "messages": messages,
+                                "temperature": 0.2,
+                                "max_tokens": 4096 if max_tokens is None else max_tokens}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
+        t0 = time.perf_counter()
         resp = self.request("POST", "chat/completions", body)
-        return resp["choices"][0]["message"]
+        dt = time.perf_counter() - t0
+        usage = resp.get("usage") or {}
+        details = usage.get("completion_tokens_details") or {}
+        msg = resp["choices"][0]["message"]
+        log.info(
+            "llm chat model=%s %.2fs prompt=%s completion=%s reasoning=%s tools=%s finish=%s",
+            use_model, dt, usage.get("prompt_tokens"), usage.get("completion_tokens"),
+            details.get("reasoning_tokens"), bool(tools),
+            (resp.get("choices") or [{}])[0].get("finish_reason"))
+        return msg
 
     def list_models(self) -> list[str]:
         resp = self.request("GET", "models")

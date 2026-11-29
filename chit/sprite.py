@@ -58,3 +58,18 @@ def hold(name: str, expire: str = "15m", path: str = SOCKET_PATH) -> Iterator[No
                 _call("DELETE", f"/v1/tasks/{name}", path=path)
             except OSError as exc:
                 log.warning("could not release task hold: %s", exc)
+
+
+def keep_awake(name: str = "chit-warm", expire: str = "20m", path: str = SOCKET_PATH) -> None:
+    """Refresh a Tasks API hold so the Sprite stays up between Telegram turns.
+
+    Unlike hold(), this is not released at the end of the request. A later
+    webhook extends it. No-op off-Sprite.
+    """
+    if not on_sprite(path):
+        return
+    try:
+        _call("PUT", f"/v1/tasks/{name}", {"expire": expire}, path)
+    except OSError as exc:
+        log.warning("could not refresh keep-awake hold: %s", exc)
+

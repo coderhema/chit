@@ -83,6 +83,30 @@ def classify_user(text: str) -> str:
     return "ok"
 
 
+
+_CODEY = re.compile(
+    r"\b(repo|repos|clone|github|pull request|\bpr\b|commit|diff|branch|merge|"
+    r"bug|fix|tests?|traceback|lint|build|deploy|function|files?|code|debug|error|"
+    r"pytest|unittest|npm|python|docker|traceback|stacktrace)\b",
+    re.I,
+)
+
+
+def is_plain_chat(text: str) -> bool:
+    """True for greetings, thanks, and short small talk — no tools needed."""
+    raw = (text or "").strip()
+    if not raw or raw.startswith("/"):
+        return False
+    kind = classify_user(raw)
+    if kind in {"hi", "heart"}:
+        return True
+    # classify_user("work") is also used for any message longer than 12 chars,
+    # so don't treat that as coding on its own.
+    if _CODEY.search(raw):
+        return False
+    return len(raw) <= 120
+
+
 def classify_reply(user_text: str, reply: str, kind: str) -> str | None:
     """Moment for a sticker that accompanies the bot's reply or card."""
     if kind == "card":
