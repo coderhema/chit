@@ -302,7 +302,7 @@ h1 em {
 .section h2 {
   margin-top: 12px;
   font-size: clamp(1.85rem, 4.5vw, 2.85rem);
-  max-width: 16ch;
+  max-width: 18ch;
 }
 .steps {
   list-style: none;
