@@ -71,6 +71,10 @@ class ReplyCancelled(Exception):
     """A newer message replaced this turn; drop the reply and do not send it."""
 
 
+class ReplyTimeout(Exception):
+    """The reply budget ran out; stop and tell the person."""
+
+
 class Agent:
     def __init__(self, llm: ChatModel, toolbox: Toolbox, max_steps: int = 10):
         self.llm = llm
@@ -128,12 +132,18 @@ class Agent:
                 del history[i]
                 return
 
+    def _timed_out(self, deadline: float | None) -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
     def handle(self, chat_id: int, text: str, on_tool=None, extra_system: str = "",
                tools: list[dict] | None = None, max_tokens: int | None = None,
                max_steps: int | None = None, model: str | None = None,
-               cancel: threading.Event | None = None) -> str:
+               cancel: threading.Event | None = None,
+               deadline: float | None = None) -> str:
         if cancel is not None and cancel.is_set():
             raise ReplyCancelled()
+        if self._timed_out(deadline):
+            raise ReplyTimeout()
         user_entry = {"role": "user", "content": text}
         with self._hist_lock:
             history = self.history.setdefault(chat_id, [])
@@ -159,11 +169,20 @@ class Agent:
             for step in range(steps):
                 if cancel is not None and cancel.is_set():
                     raise ReplyCancelled()
+                if self._timed_out(deadline):
+                    raise ReplyTimeout()
+                try:
+                    from . import sprite
+                    sprite.keep_awake()
+                except Exception:
+                    pass
                 t0 = time.perf_counter()
                 msg = self.llm.chat(messages, use_tools or None,
                                     max_tokens=max_tokens, model=model)
                 if cancel is not None and cancel.is_set():
                     raise ReplyCancelled()
+                if self._timed_out(deadline):
+                    raise ReplyTimeout()
                 calls = msg.get("tool_calls") or []
                 log.info("agent step %s/%s %.2fs tool_calls=%s",
                          step + 1, steps, time.perf_counter() - t0, len(calls))
@@ -175,6 +194,8 @@ class Agent:
                 for call in calls:
                     if cancel is not None and cancel.is_set():
                         raise ReplyCancelled()
+                    if self._timed_out(deadline):
+                        raise ReplyTimeout()
                     fn = call["function"]
                     if on_tool:
                         on_tool(fn["name"])
@@ -189,12 +210,18 @@ class Agent:
             log.info("agent handle %.2fs steps_budget=%s", time.perf_counter() - t_all, steps)
             if cancel is not None and cancel.is_set():
                 raise ReplyCancelled()
+            if self._timed_out(deadline):
+                raise ReplyTimeout()
             with self._hist_lock:
                 history.append({"role": "assistant", "content": reply})
             if self.toolbox.touched_repos:
                 self.active_repo[chat_id] = self.toolbox.touched_repos[-1]
                 self._save_note(text, reply)
             return reply
+        except ReplyTimeout:
+            with self._hist_lock:
+                self._drop_user_entry(history, user_entry)
+            raise
         except ReplyCancelled:
             with self._hist_lock:
                 self._drop_user_entry(history, user_entry)

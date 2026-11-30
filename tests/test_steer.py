@@ -141,3 +141,48 @@ class SteerTest(unittest.TestCase):
         self.app.handle_update(self.update("/status", 31))
         self.assertTrue(self.replies())
         self.assertIn("Running on a Sprite", self.replies()[-1])
+
+    def test_second_code_request_gets_a_busy_reply(self):
+        self.llm.gate_tools = True
+        t_code = threading.Thread(
+            target=self.app.handle_update,
+            args=(self.update("clone the repo and fix the tests", 41),),
+            daemon=True)
+        t_code.start()
+        self.assertTrue(self.llm.entered.wait(timeout=2), "coding job never reached the model")
+        t2 = threading.Thread(
+            target=self.app.handle_update,
+            args=(self.update("fix the failing test in demo", 42),),
+            daemon=True)
+        t2.start()
+        t2.join(timeout=2)
+        self.assertFalse(t2.is_alive())
+        self.assertTrue(any("still working on the last coding task" in t for t in self.replies()))
+        self.assertTrue(self.app._protected)
+        self.llm.release.set()
+        t_code.join(timeout=3)
+        self.assertFalse(t_code.is_alive())
+        # The first job still finished and sent its own reply.
+        self.assertTrue(any("clone the repo" in t or t.startswith("reply:") for t in self.replies()))
+
+    def test_code_job_times_out_stops_typing_and_sends_an_error(self):
+        class SlowLLM:
+            def chat(self, messages, tools=None, max_tokens=None, model=None):
+                time.sleep(0.3)
+                return {"role": "assistant", "content": "should-not-send"}
+
+        self.app.agent.llm = SlowLLM()
+        self.app._llm = self.app.agent.llm
+        self.app.code_timeout = 0.05
+        typings_before = len(self.app.messenger.typings)
+        t = threading.Thread(
+            target=self.app.handle_update,
+            args=(self.update("clone the repo and fix the tests", 51),),
+            daemon=True)
+        t.start()
+        t.join(timeout=3)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(any("took too long" in text for text in self.replies()))
+        self.assertFalse(any(text == "should-not-send" for text in self.replies()))
+        self.assertGreater(len(self.app.messenger.typings), typings_before)
+        self.assertFalse(self.app._protected)

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from . import sprite
-from .agent import Agent, MockLLM, ReplyCancelled
+from .agent import Agent, MockLLM, ReplyCancelled, ReplyTimeout
 from .bot_menu import register_bot_menu
 from .clients import LLM, Apify, GitHub, Jev, Pinecone, Telegram
 from .config import Config
@@ -37,6 +37,12 @@ log = logging.getLogger(__name__)
 TYPING_PULSE = 4.0
 # After a mid-reply message, wait briefly so close-together messages can be combined.
 STEER_WAIT = 0.4
+CHAT_TIMEOUT = 60.0
+CODE_TIMEOUT = 180.0
+BUSY_CODE = ("I'm still working on the last coding task. I'll keep going with that. "
+             "Send a normal question if you want a chat reply now.")
+TIMEOUT_REPLY = "That took too long. Try a shorter request, or ask me again."
+CODE_ACK = "On it. I'll send what I find when I'm done."
 PLAIN_CHAT_MAX_TOKENS = 256
 EXPLAIN_MAX_TOKENS = 700
 _EXPLAIN = re.compile(r"\b(explain|how (do|does|can|should) (i|you|it|we)|what is|what are|"
@@ -291,6 +297,8 @@ class App:
     _chat_jobs: dict = field(default_factory=dict)
     _protected: dict = field(default_factory=dict)
     steer_wait: float = STEER_WAIT
+    chat_timeout: float = CHAT_TIMEOUT
+    code_timeout: float = CODE_TIMEOUT
 
     @classmethod
     def from_config(cls, cfg: Config, messenger: Messenger | None = None) -> "App":
@@ -522,7 +530,7 @@ class App:
         if self._is_code_request(text):
             old = self._cancel_chat_job(chat_id)
             if old is not None:
-                old.finished.wait(timeout=180)
+                old.finished.wait(timeout=5)
             self._run_protected_message(chat_id, text, message_id)
             return
         self._run_steerable_message(chat_id, incoming)
@@ -582,7 +590,7 @@ class App:
             self._chat_jobs[chat_id] = job
 
         if old is not None:
-            old.finished.wait(timeout=180)
+            old.finished.wait(timeout=min(8.0, self.chat_timeout))
 
         pulse = TypingPulse(self.messenger, chat_id)
         job.pulse = pulse
@@ -591,11 +599,11 @@ class App:
                 sprite.keep_awake()
                 pulse.start()
                 wait = self.steer_wait if len(job.pending) > 1 else 0.0
-                deadline = time.monotonic() + wait
-                while time.monotonic() < deadline:
+                gather_until = time.monotonic() + wait
+                while time.monotonic() < gather_until:
                     if job.cancel.is_set():
                         return
-                    time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                    time.sleep(min(0.05, max(0.0, gather_until - time.monotonic())))
                 if job.cancel.is_set():
                     return
                 text, extra = _steer_prompt(job.pending)
@@ -604,10 +612,13 @@ class App:
                 if len(job.pending) <= 1:
                     self._maybe_react(chat_id, latest_id, text)
                 try:
-                    reply, kind = self._respond(chat_id, text, cancel=job.cancel,
-                                                extra_context=extra)
+                    reply, kind = self._respond(
+                        chat_id, text, cancel=job.cancel, extra_context=extra,
+                        deadline=time.monotonic() + self.chat_timeout)
                 except ReplyCancelled:
                     return
+                except ReplyTimeout:
+                    reply, kind = TIMEOUT_REPLY, "error"
                 if job.cancel.is_set():
                     return
                 if reply:
@@ -620,6 +631,13 @@ class App:
                 self._send_new_cards(chat_id)
                 self._maybe_sticker(chat_id, classify_reply(text, reply, kind))
                 self.sticker_policy.end_turn(chat_id)
+        except Exception:
+            log.exception("steerable reply failed")
+            if not job.cancel.is_set():
+                try:
+                    self.messenger.send_message(chat_id, "Something went wrong. Please try again.")
+                except Exception:
+                    log.exception("could not send error reply")
         finally:
             pulse.stop()
             job.finished.set()
@@ -629,28 +647,49 @@ class App:
 
     def _run_protected_message(self, chat_id: int, text: str, message_id) -> None:
         lock = self._locks.setdefault(chat_id, threading.Lock())
+        if not lock.acquire(blocking=False):
+            try:
+                self.messenger.send_message(chat_id, BUSY_CODE)
+            except Exception:
+                log.exception("could not send busy-code reply")
+            return
         pulse = TypingPulse(self.messenger, chat_id)
         job = ReplyJob("code", [(message_id, text, time.monotonic())])
         job.pulse = pulse
         with self._steer_lock:
             self._protected[chat_id] = job
         try:
-            with lock, sprite.hold(f"chat-{chat_id}"):
-                sprite.keep_awake()
-                pulse.start()
-                try:
+            try:
+                with sprite.hold(f"code-{chat_id}"):
+                    sprite.keep_awake()
+                    pulse.start()
+                    try:
+                        self.messenger.send_message(chat_id, CODE_ACK)
+                    except Exception:
+                        log.exception("could not send code ack")
                     self.sticker_policy.begin_turn(chat_id)
                     self._maybe_react(chat_id, message_id, text)
-                    reply, kind = self._respond(chat_id, text)
+                    try:
+                        reply, kind = self._respond(
+                            chat_id, text, deadline=time.monotonic() + self.code_timeout)
+                    except ReplyTimeout:
+                        reply, kind = TIMEOUT_REPLY, "error"
                     if reply:
                         self.messenger.send_message(chat_id, reply)
                     self._maybe_automem(chat_id, message_id, text)
                     self._send_new_cards(chat_id)
                     self._maybe_sticker(chat_id, classify_reply(text, reply, kind))
                     self.sticker_policy.end_turn(chat_id)
-                finally:
-                    pulse.stop()
+            except Exception:
+                log.exception("protected reply failed")
+                try:
+                    self.messenger.send_message(chat_id, "Something went wrong. Please try again.")
+                except Exception:
+                    log.exception("could not send error reply")
+            finally:
+                pulse.stop()
         finally:
+            lock.release()
             job.finished.set()
             with self._steer_lock:
                 if self._protected.get(chat_id) is job:
@@ -722,11 +761,17 @@ class App:
         handler = handlers[action]
         self.messenger.answer_callback(callback_id, ack)
         lock = self._locks.setdefault(chat_id, threading.Lock())
-        pulse = TypingPulse(self.messenger, chat_id)
-        with lock, sprite.hold(f"chat-{chat_id}"):
-            sprite.keep_awake()
-            pulse.start()
+        if not lock.acquire(timeout=2):
             try:
+                self.messenger.send_message(chat_id, BUSY_CODE)
+            except Exception:
+                log.exception("could not send busy callback reply")
+            return
+        pulse = TypingPulse(self.messenger, chat_id)
+        try:
+            with sprite.hold(f"callback-{chat_id}"):
+                sprite.keep_awake()
+                pulse.start()
                 try:
                     result = handler(proposal_id)
                 except Exception as exc:
@@ -737,8 +782,9 @@ class App:
                 self.messenger.send_message(chat_id, result)
                 self._maybe_sticker(chat_id, classify_reply("", result, kind))
                 self.sticker_policy.end_turn(chat_id)
-            finally:
-                pulse.stop()
+        finally:
+            pulse.stop()
+            lock.release()
 
     def _latest_diff_reply(self, chat_id: int) -> tuple[str, str]:
         """Open the user's most recent unexpired diff, or a friendly empty message."""
@@ -754,9 +800,11 @@ class App:
         return text + "\n(The Mini App URL isn't configured.)", "diff"
 
     def _respond(self, chat_id: int, text: str, cancel: threading.Event | None = None,
-                 extra_context: str = "") -> tuple[str, str]:
+                 extra_context: str = "", deadline: float | None = None) -> tuple[str, str]:
         if cancel is not None and cancel.is_set():
             raise ReplyCancelled()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ReplyTimeout()
         role = self.role(chat_id)
         agent = self._agent_for(chat_id)
         cmd = text.split()[0].split("@")[0].lower()
@@ -841,7 +889,8 @@ class App:
         extra = GUEST_SYSTEM if role == "guest" else ""
         if extra_context:
             extra = (extra + "\n\n" if extra else "") + extra_context
-        kwargs: dict = {"on_tool": on_tool, "extra_system": extra, "cancel": cancel}
+        kwargs: dict = {"on_tool": on_tool, "extra_system": extra, "cancel": cancel,
+                        "deadline": deadline}
         plain = intent.action == CHAT if intent else is_plain_chat(text)
         if plain:
             kwargs["tools"] = []
@@ -856,6 +905,8 @@ class App:
         try:
             return agent.handle(chat_id, text, **kwargs), "agent"
         except ReplyCancelled:
+            raise
+        except ReplyTimeout:
             raise
         except Exception as exc:
             log.exception("agent failed")
@@ -1025,3 +1076,10 @@ class App:
             self.handle_update(update)
         except Exception:
             log.exception("failed to handle update %s", json.dumps(update)[:300])
+            try:
+                msg = update.get("message") or (update.get("callback_query") or {}).get("message") or {}
+                chat_id = (msg.get("chat") or {}).get("id")
+                if chat_id:
+                    self.messenger.send_message(chat_id, "Something went wrong. Please try again.")
+            except Exception:
+                log.exception("could not send crash reply")
