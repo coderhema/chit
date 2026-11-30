@@ -10,6 +10,7 @@ import time
 from typing import Protocol
 
 from .automem import now_line
+from .toolparse import extract_tool_calls, normalize_call, strip_tool_markup
 from .memory import personal_project
 from .tools import Toolbox
 
@@ -166,7 +167,8 @@ class Agent:
         reply = None
         t_all = time.perf_counter()
         try:
-            for step in range(steps):
+            step = 0
+            while step < steps:
                 if cancel is not None and cancel.is_set():
                     raise ReplyCancelled()
                 if self._timed_out(deadline):
@@ -183,28 +185,54 @@ class Agent:
                     raise ReplyCancelled()
                 if self._timed_out(deadline):
                     raise ReplyTimeout()
-                calls = msg.get("tool_calls") or []
+                content = msg.get("content") or ""
+                calls = list(msg.get("tool_calls") or [])
+                if not calls:
+                    _, text_calls = extract_tool_calls(content)
+                    if text_calls:
+                        calls = text_calls
+                        log.info("parsed %s tool call(s) from text content", len(calls))
+                        # Plain chat may have offered no tools; keep going with the real set.
+                        if not use_tools:
+                            use_tools = self.toolbox.specs()
+                        if steps < self.max_steps:
+                            steps = self.max_steps
                 log.info("agent step %s/%s %.2fs tool_calls=%s",
                          step + 1, steps, time.perf_counter() - t0, len(calls))
                 if not calls:
-                    reply = (msg.get("content") or "").strip() or "Done."
+                    reply = strip_tool_markup(content) or "Done."
                     break
-                messages.append({"role": "assistant", "content": msg.get("content") or "",
+                messages.append({"role": "assistant",
+                                 "content": strip_tool_markup(content) or content,
                                  "tool_calls": calls})
+                default_repo = self.active_repo.get(chat_id, "")
+                if not default_repo:
+                    repos = self.toolbox.workspace.list_repos()
+                    default_repo = repos[0] if repos else ""
                 for call in calls:
                     if cancel is not None and cancel.is_set():
                         raise ReplyCancelled()
                     if self._timed_out(deadline):
                         raise ReplyTimeout()
                     fn = call["function"]
+                    raw_name = fn["name"]
+                    raw_args = fn.get("arguments") or "{}"
+                    try:
+                        args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        args = {}
+                    name, args = normalize_call(raw_name, args, default_repo)
+                    fn["name"] = name
+                    fn["arguments"] = json.dumps(args)
                     if on_tool:
-                        on_tool(fn["name"])
+                        on_tool(name)
                     t_tool = time.perf_counter()
-                    log.info("tool %s %s", fn["name"], (fn.get("arguments") or "")[:200])
-                    result = self.toolbox.call(fn["name"], fn.get("arguments") or "{}")
-                    log.info("tool %s done %.2fs", fn["name"], time.perf_counter() - t_tool)
-                    messages.append({"role": "tool", "tool_call_id": call.get("id", fn["name"]),
+                    log.info("tool %s %s", name, (fn.get("arguments") or "")[:200])
+                    result = self.toolbox.call(name, fn.get("arguments") or "{}")
+                    log.info("tool %s done %.2fs", name, time.perf_counter() - t_tool)
+                    messages.append({"role": "tool", "tool_call_id": call.get("id", name),
                                      "content": result})
+                step += 1
             if reply is None:
                 reply = "I hit my step limit. Last result:\n" + messages[-1]["content"][:600]
             log.info("agent handle %.2fs steps_budget=%s", time.perf_counter() - t_all, steps)

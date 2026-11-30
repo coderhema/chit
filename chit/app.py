@@ -28,6 +28,7 @@ from .policy import GuestPolicy
 from .reader import find_url, read_and_summarize
 from .stickers import (REACTION_EMOJI, StickerPolicy, classify_reaction, classify_reply,
                        is_plain_chat, load_pack, pack_meta)
+from .toolparse import strip_tool_markup
 from .tools import Toolbox
 from .workspace import Workspace
 
@@ -505,6 +506,17 @@ class App:
             self._guests[chat_id] = Agent(self._guest_llm or self._llm or MockLLM(), box, cfg.max_agent_steps)
         return self._guests[chat_id]
 
+    def _send_user_reply(self, chat_id: int, text: str) -> None:
+        """Send a model reply, never raw tool-call markup."""
+        clean = strip_tool_markup(text or "")
+        if not clean:
+            return
+        if "<tool_call" in clean.lower() or "</tool_call>" in clean.lower():
+            clean = strip_tool_markup(clean)
+        if not clean:
+            return
+        self.messenger.send_message(chat_id, clean)
+
     def handle_update(self, update: dict) -> None:
         """Process one Telegram update (message or button press) synchronously."""
         update_id = update.get("update_id")
@@ -622,7 +634,7 @@ class App:
                 if job.cancel.is_set():
                     return
                 if reply:
-                    self.messenger.send_message(chat_id, reply)
+                    self._send_user_reply(chat_id, reply)
                 for mid, raw, _ in job.pending:
                     try:
                         self._maybe_automem(chat_id, mid, raw)
@@ -675,7 +687,7 @@ class App:
                     except ReplyTimeout:
                         reply, kind = TIMEOUT_REPLY, "error"
                     if reply:
-                        self.messenger.send_message(chat_id, reply)
+                        self._send_user_reply(chat_id, reply)
                     self._maybe_automem(chat_id, message_id, text)
                     self._send_new_cards(chat_id)
                     self._maybe_sticker(chat_id, classify_reply(text, reply, kind))

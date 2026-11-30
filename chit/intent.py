@@ -55,6 +55,13 @@ _EXPLAIN_Q = re.compile(r"^\s*(can you |could you |please )?(explain|what is|wha
 _ACT_ON_REPO = re.compile(r"(\b[\w/-]+\.(py|js|ts|go|rs|java|rb|md|json|yml|yaml|toml)\b|"
                           r"\b(this|my|the|that) (repo|repository|project|codebase)\b|"
                           r"\bdemo/|\bin (the )?demo\b)", re.I)
+# "is there a demo folder?", "check the demo directory", "list the files"
+_DEMO_WORK = re.compile(
+    r"\b((the )?demo (folder|directory|tests?|app|repo)|demo/|"
+    r"in (the )?demo\b|is there a demo|"
+    r"(list|show|check|look at|open|browse)( me)?( the)? "
+    r"(demo|files|directory|folder|workspace))\b",
+    re.I)
 # Weak cues: worth one Jev question when no rule fired.
 _CUES = re.compile(r"\b(remember|forget|note|notes|told you|link|page|article|status|"
                    r"connected|repo|diff|changes|saved|remind)\b", re.I)
@@ -89,6 +96,8 @@ def route(text: str, jev=None, threshold: float = 0.6) -> Intent:
         return Intent(REPOS)
     if _DIFF.search(raw):
         return Intent(DIFF)
+    if _DEMO_WORK.search(raw):
+        return Intent(CODE, raw)
     if not is_plain_chat(raw):
         if _EXPLAIN_Q.search(raw) and not _ACT_ON_REPO.search(raw):
             return Intent(CHAT, raw)  # answer it; no tools needed
