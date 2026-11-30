@@ -740,7 +740,7 @@ class App:
                     chat_id=chat_id, proposal_id=p.id, repo=p.repo, title=p.title,
                     body=p.body, stat=p.stat, diff=patch, simulate=p.simulate)
                 url = f"{self.cfg.public_url}/app/diff?id={rec.id}"
-                buttons.append(("Open diff", "web_app", url))
+                buttons.append(("View changes", "web_app", url))
             self.messenger.send_card(chat_id, text, buttons, per_row=3)
 
     def _handle_callback(self, query: dict) -> None:
@@ -810,7 +810,7 @@ class App:
         text = f"Latest diff: {rec.title}\nRepo: {rec.repo}\n{rec.stat}"
         if self.cfg.public_url:
             url = f"{self.cfg.public_url}/app/diff?id={rec.id}"
-            self.messenger.send_card(chat_id, text, [("Open diff", "web_app", url)], per_row=1)
+            self.messenger.send_card(chat_id, text, [("View changes", "web_app", url)], per_row=1)
             return "", "diff"
         return text + "\n(The Mini App URL isn't configured.)", "diff"
 

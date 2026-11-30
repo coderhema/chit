@@ -89,7 +89,7 @@ class DiffCommandTest(unittest.TestCase):
         self.assertEqual(chat_id, 1)
         self.assertIn("Fix subtract", text)
         self.assertIn("demo", text)
-        self.assertEqual(buttons, [("Open diff", "web_app",
+        self.assertEqual(buttons, [("View changes", "web_app",
                                     f"https://chit.example/app/diff?id={rec.id}")])
 
     def test_other_chat_and_expired_are_hidden(self):

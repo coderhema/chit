@@ -67,6 +67,67 @@ class InitDataTest(unittest.TestCase):
         with self.assertRaises(InitDataError):
             validate_init_data(tampered, bot_token=TOKEN)
 
+    def test_real_format_init_data_includes_signature(self):
+        """Current Android / Samsung clients send signature next to hash.
+
+        Telegram computes hash over the other fields, then appends an Ed25519
+        signature. A validator that folds signature into the HMAC rejects them.
+        """
+        import hashlib
+        import hmac as hmac_mod
+        from urllib.parse import quote
+        from chit.initdata import webapp_secret_from_token
+
+        auth_date = str(int(time.time()))
+        user = json.dumps({
+            "id": 42, "first_name": "Ada", "last_name": "Lovelace",
+            "username": "ada", "language_code": "en", "is_premium": True,
+            "allows_write_to_pm": True,
+        }, separators=(",", ":"))
+        fields = {
+            "auth_date": auth_date,
+            "chat_instance": "1234567890123456789",
+            "chat_type": "sender",
+            "query_id": "AAHdF6IQAAAAAN0XohDhrOrc",
+            "user": user,
+        }
+        # Dummy Ed25519 signature in the base64url form Telegram sends.
+        signature = "v1-n0tARealSig_butLooksLikeTelegramEd25519-Signature~ok"
+        check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+        digest = hmac_mod.new(webapp_secret_from_token(TOKEN),
+                              check.encode(), hashlib.sha256).hexdigest()
+        raw = "&".join([
+            f"{k}={quote(v, safe='')}" for k, v in fields.items()
+        ] + [f"signature={quote(signature, safe='')}", f"hash={digest}"])
+        self.assertIn("signature=", raw)
+        parsed = validate_init_data(raw, bot_token=TOKEN)
+        self.assertEqual(parsed["user_id"], 42)
+        self.assertEqual(parsed["fields"]["signature"], signature)
+        # The helper should produce the same shape and also validate.
+        helper = sign_init_data(42, bot_token=TOKEN, first_name="Ada",
+                                signature=signature, chat_type="sender")
+        self.assertIn("signature=", helper)
+        self.assertEqual(validate_init_data(helper, bot_token=TOKEN)["user_id"], 42)
+
+    def test_hash_computed_with_signature_still_validates(self):
+        """If a payload was signed the official 'exclude only hash' way, accept it."""
+        import hashlib
+        import hmac as hmac_mod
+        from urllib.parse import quote
+        from chit.initdata import webapp_secret_from_token
+
+        fields = {
+            "auth_date": str(int(time.time())),
+            "signature": "official-style-signature",
+            "user": json.dumps({"id": 7, "first_name": "Test"}, separators=(",", ":")),
+        }
+        check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+        digest = hmac_mod.new(webapp_secret_from_token(TOKEN),
+                              check.encode(), hashlib.sha256).hexdigest()
+        raw = "&".join([f"{k}={quote(v, safe='')}" for k, v in fields.items()]
+                       + [f"hash={digest}"])
+        self.assertEqual(validate_init_data(raw, bot_token=TOKEN)["user_id"], 7)
+
 
 class ParseDiffTest(unittest.TestCase):
     def test_line_numbers_and_kinds(self):
@@ -191,7 +252,7 @@ class MiniAppActionTest(unittest.TestCase):
         _, text, buttons = app.messenger.cards[-1]
         labels = [b[0] for b in buttons]
         self.assertEqual(labels[:3], ["Approve", "Reject", "Full diff"])
-        self.assertEqual(labels[3], "Open diff")
+        self.assertEqual(labels[3], "View changes")
         self.assertEqual(buttons[3][1], "web_app")
         self.assertIn("/app/diff?id=", buttons[3][2])
         self.assertIn("NOTES.md", text)

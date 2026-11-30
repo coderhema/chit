@@ -212,7 +212,7 @@ Poolside Laguna.
 
 ## Diff Mini App
 
-Diff cards include an **Open diff** button that launches a Telegram Mini App on the Sprite (`/app/diff?id=...`): file list, unified diff with line numbers, light/dark theme, and Approve / Discard via Telegram's MainButton. Guests still get a simulated PR. The page never includes secrets; access is limited to the chat that owns the diff, checked with Telegram `initData` HMAC.
+Diff cards include a **View changes** button that launches a Telegram Mini App on the Sprite (`/app/diff?id=...`): file list, unified diff with line numbers, light/dark theme, and Approve / Discard via Telegram's MainButton. Guests still get a simulated PR. The page never includes secrets; access is limited to the chat that owns the diff, checked with Telegram `initData` HMAC.
 
 ## Stickers
 
