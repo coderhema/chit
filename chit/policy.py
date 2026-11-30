@@ -9,9 +9,13 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-# python3 -m unittest, optionally -q and a test module, optionally prefixed with `cd demo &&`.
+# A unittest invocation with no shell metacharacters. Optionally prefixed with `cd demo &&`.
+# `discover -s demo` and `demo/test_....py` are allowed; GuestPolicy still rewrites to a
+# safe `python3 -m unittest -q` run inside demo/.
 TEST_CMD = re.compile(
-    r"^(?:cd\s+demo(?:/)?\s*&&\s*)?python3?\s+-m\s+unittest(?:\s+-q)?(?:\s+[\w./-]+)?\s*$",
+    r"^(?:cd\s+demo(?:/)?\s*&&\s*)?python3?\s+-m\s+unittest\b"
+    r"(?!.*[;&|`$()<>])"
+    r"(?:\s+\S+)*\s*$",
     re.I,
 )
 

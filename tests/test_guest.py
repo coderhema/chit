@@ -48,8 +48,12 @@ def guest_app(tmp: Path, **overrides) -> App:
     env = {
         "GUEST_MODE": "on",
         "OWNER_CHAT_ID": "1",
-        "GUEST_DAILY_LIMIT": "3",
-        "GUEST_GLOBAL_DAILY_LIMIT": "30",
+        "GUEST_DAILY_LIMIT": "100",
+        "GUEST_GLOBAL_DAILY_LIMIT": "5000",
+        "GUEST_CODE_DAILY_LIMIT": "20",
+        "GUEST_CODE_GLOBAL_DAILY_LIMIT": "500",
+        "GUEST_SEARCH_DAILY_LIMIT": "20",
+        "GUEST_SEARCH_GLOBAL_DAILY_LIMIT": "300",
         "GUEST_REPO_URL": f"file://{origin}",
         "ALLOW_FILE_URLS": "1",
         "MOCK_LLM": "1",
@@ -98,6 +102,18 @@ class GuestPolicyTest(unittest.TestCase):
                             {"repo": "chit", "command": "cd demo && python3 -m unittest -q"})
         self.assertIn("FAILED", out)
         self.assertIn("exit code:", out)
+        discover = self.box.call("run_command", {
+            "repo": "chit",
+            "command": "python3 -m unittest discover -s demo -q",
+        })
+        self.assertIn("exit code:", discover)
+        self.assertNotIn("only run the demo tests", discover)
+        root_path = self.box.call("run_command", {
+            "repo": "chit",
+            "command": "python3 -m unittest -q demo/test_calc.py",
+        })
+        self.assertIn("exit code:", root_path)
+        self.assertNotIn("only run the demo tests", root_path)
 
     def test_approve_is_simulated_even_if_github_is_configured(self):
         self.box.call("write_file", {"repo": "chit", "path": "calc.py",
@@ -159,25 +175,82 @@ class GuestAppTest(unittest.TestCase):
         self.assertEqual(fake.calls, [])
 
     def test_rate_limit_per_guest_and_global(self):
-        self.app.limits = GuestLimits(self.tmp / "data" / "guest_limits.json",
-                                      per_chat=2, global_limit=3)
+        self.app.limits = GuestLimits(
+            self.tmp / "data" / "guest_limits.json",
+            chat_per_chat=2, chat_global=3,
+            code_per_chat=20, code_global=20,
+            search_per_chat=20, search_global=20)
         self.say("/help", 7)  # must not consume a slot
-        self.assertIn("Tries left today: 2", self.app.messenger.sent[-1][1])
-        self.assertIsNone(self.app.limits.deny_reason(7))
+        self.assertIn("2 chat messages", self.app.messenger.sent[-1][1])
+        self.assertIsNone(self.app.limits.deny_reason(7, "chat"))
         self.say("hello", 7)
         self.say("hello again", 7)
         blocked = self.say("one more", 7)
-        self.assertIn("2 guest tries for today", blocked)
-        # another guest hits the global cap after one more run
+        self.assertIn("2 guest chat messages for today", blocked)
+        # another guest hits the global chat cap after one more run
         self.say("hello", 8)
         global_block = self.say("hello again", 8)
         self.assertIn("paused for today", global_block)
         # counters persist
-        again = GuestLimits(self.tmp / "data" / "guest_limits.json", per_chat=2, global_limit=3)
-        self.assertIsNotNone(again.deny_reason(7))
+        again = GuestLimits(
+            self.tmp / "data" / "guest_limits.json",
+            chat_per_chat=2, chat_global=3)
+        self.assertIsNotNone(again.deny_reason(7, "chat"))
         # a new day resets
         again.today = lambda: "2099-01-01"
-        self.assertIsNone(again.deny_reason(7))
+        self.assertIsNone(again.deny_reason(7, "chat"))
+
+    def test_old_three_try_count_does_not_block_under_new_caps(self):
+        """A guest who already used the old 3-try cap can keep chatting."""
+        path = self.tmp / "data" / "legacy_limits.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"day": "2000-01-01", "global": 30, "chats": {"7": 3}}')
+        # even if the file is "today", the old shape is ignored and buckets start fresh
+        limits = GuestLimits(path, chat_per_chat=100, chat_global=5000)
+        limits.today = lambda: "2000-01-01"
+        self.assertIsNone(limits.deny_reason(7, "chat"))
+        self.assertEqual(limits.remaining(7, "chat"), (100, 5000))
+
+    def test_coding_limit_is_separate_from_chat(self):
+        self.app.limits = GuestLimits(
+            self.tmp / "data" / "split.json",
+            chat_per_chat=1, chat_global=10,
+            code_per_chat=1, code_global=10,
+            search_per_chat=5, search_global=5)
+        self.say("hello", 7)
+        chat_block = self.say("hello again", 7)
+        self.assertIn("guest chat message", chat_block)
+        # a coding request still has its own allowance
+        self.assertIsNone(self.app.limits.deny_reason(7, "code"))
+        self.say("fix the failing test in demo", 7)
+        code_block = self.say("fix the failing test in demo", 7)
+        self.assertIn("demo coding", code_block)
+
+    def test_guest_can_search_until_the_daily_cap(self):
+        from chit.clients import Apify
+        from .helpers import FakeTransport
+        self.app.limits = GuestLimits(
+            self.tmp / "data" / "search.json",
+            chat_per_chat=10, chat_global=10,
+            code_per_chat=10, code_global=10,
+            search_per_chat=2, search_global=10)
+        self.app.apify = Apify("https://gw/apify/c", transport=FakeTransport({
+            ("POST", "/runs"): {"data": {"id": "r1", "status": "READY"}},
+            ("GET", "/actor-runs/r1"): {"data": {"id": "r1", "status": "SUCCEEDED",
+                                                 "defaultDatasetId": "d1"}},
+            ("GET", "/datasets/d1/items"): [
+                {"metadata": {"url": "https://fly.io/hacksgiving", "title": "Hacksgiving"},
+                 "markdown": "Build an agent on a Sprite."}],
+        }))
+        first = self.say("/search Fly.io Hacksgiving", 7)
+        self.assertIn("Hacksgiving", first)
+        self.assertNotIn("owner-only", first.lower())
+        self.say("search the web for Fly.io Sprites", 7)
+        blocked = self.say("/search something else", 7)
+        self.assertIn("2 web searches for today", blocked)
+        # chat still works
+        chat = self.say("hello", 7)
+        self.assertNotIn("web searches", chat)
 
     def test_guest_memory_is_isolated(self):
         self.app.memory.remember("chit", "owner private plan")
@@ -195,10 +268,12 @@ class GuestAppTest(unittest.TestCase):
         self.say(f"clone file://{origin}", 1)
         self.assertIn("Cloned demo", self.app.messenger.sent[-1][1])
         # guest limits do not count owner messages
-        self.app.limits = GuestLimits(self.tmp / "data" / "caps.json", per_chat=1, global_limit=1)
+        self.app.limits = GuestLimits(
+            self.tmp / "data" / "caps.json",
+            chat_per_chat=1, chat_global=1)
         for _ in range(3):
             self.say("/status", 1)
-        self.assertIsNone(self.app.limits.deny_reason(7))
+        self.assertIsNone(self.app.limits.deny_reason(7, "chat"))
         # owner approval still opens a real PR (existing flow, tighter check here)
         repo_dir = self.app.agent.toolbox.workspace.repo_dir("demo")
         subprocess.run(["git", "-C", str(repo_dir), "remote", "set-url", "origin",

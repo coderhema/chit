@@ -113,9 +113,9 @@ class DiffCommandTest(unittest.TestCase):
 
     def test_guest_diff_does_not_consume_a_try(self):
         self.app.limits = GuestLimits(self.tmp / "data" / "guest_limits.json",
-                                      per_chat=1, global_limit=1)
+                                      chat_per_chat=1, chat_global=1)
         self.say("/diff", 7)
-        self.assertIsNone(self.app.limits.deny_reason(7))
+        self.assertIsNone(self.app.limits.deny_reason(7, "chat"))
         self.say("hello", 7)
         blocked = self.say("hello again", 7)
         self.assertIn("guest", blocked.lower())

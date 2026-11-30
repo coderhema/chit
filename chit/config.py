@@ -45,8 +45,12 @@ class Config:
 
     # Guest mode: anyone can try the bundled demo/, but cannot open a real PR
     guest_mode: bool = False
-    guest_daily_limit: int = 3
-    guest_global_daily_limit: int = 30
+    guest_daily_limit: int = 100          # chat messages per guest per day
+    guest_global_daily_limit: int = 5000  # chat messages across all guests
+    guest_code_daily_limit: int = 20
+    guest_code_global_daily_limit: int = 500
+    guest_search_daily_limit: int = 20
+    guest_search_global_daily_limit: int = 300
     guest_repo_url: str = "https://github.com/coderhema/chit"
     guest_subdir: str = "demo"
 
@@ -110,8 +114,12 @@ class Config:
             allowed_chat_ids=_csv_ints(g("ALLOWED_CHAT_IDS", "")),
             owner_chat_id=int(g("OWNER_CHAT_ID")) if g("OWNER_CHAT_ID", "").strip() else None,
             guest_mode=_flag(g("GUEST_MODE", "")),
-            guest_daily_limit=int(g("GUEST_DAILY_LIMIT", "3")),
-            guest_global_daily_limit=int(g("GUEST_GLOBAL_DAILY_LIMIT", "30")),
+            guest_daily_limit=int(g("GUEST_DAILY_LIMIT", "100")),
+            guest_global_daily_limit=int(g("GUEST_GLOBAL_DAILY_LIMIT", "5000")),
+            guest_code_daily_limit=int(g("GUEST_CODE_DAILY_LIMIT", "20")),
+            guest_code_global_daily_limit=int(g("GUEST_CODE_GLOBAL_DAILY_LIMIT", "500")),
+            guest_search_daily_limit=int(g("GUEST_SEARCH_DAILY_LIMIT", "20")),
+            guest_search_global_daily_limit=int(g("GUEST_SEARCH_GLOBAL_DAILY_LIMIT", "300")),
             guest_repo_url=g("GUEST_REPO_URL", cls.guest_repo_url).rstrip("/"),
             guest_subdir=g("GUEST_SUBDIR", cls.guest_subdir).strip("/") or "demo",
             llm_api_url=g("LLM_API_URL", cls.llm_api_url).rstrip("/"),

@@ -170,7 +170,9 @@ class ApifyReadTest(unittest.TestCase):
         app.apify = Apify("https://gw/apify/c", transport=self.fake())
         out = say("/read https://fly.io/hacksgiving")
         self.assertIn("Build an agent on a Sprite", out)
-        self.assertIn("owner-only", say("/read https://fly.io", c=5))
+        guest = say("/read https://fly.io/hacksgiving", c=5)
+        self.assertNotIn("owner-only", guest.lower())
+        self.assertIn("Build an agent on a Sprite", guest)
 
     def test_summarize_with_llm(self):
         class LLM:
@@ -218,7 +220,9 @@ class ApifyReadTest(unittest.TestCase):
         out = say("search the web for Fly.io Hacksgiving")
         self.assertIn("https://fly.io/hacksgiving", out)
         self.assertIn("Hacksgiving", out)
-        self.assertIn("owner-only", say("look up Fly.io Sprites", c=5))
+        guest = say("look up Fly.io Hacksgiving", c=5)
+        self.assertNotIn("owner-only", guest.lower())
+        self.assertIn("https://fly.io/hacksgiving", guest)
         self.assertEqual(search_query("search the web for Fly.io Sprites"), "Fly.io Sprites")
         self.assertEqual(search_query("/search NVIDIA NIM"), "NVIDIA NIM")
 

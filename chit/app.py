@@ -22,7 +22,7 @@ from .automem import AutoMemory, worth_checking
 from .intent import CHAT, CODE, DIFF, READ_URL, RECALL, REMEMBER, REPOS, SEARCH_WEB, STATUS, route
 from .jev_review import review_diff
 from .initdata import InitDataError, make_diff_token, valid_diff_token, validate_init_data
-from .limits import GuestLimits
+from .limits import CHAT as LIMIT_CHAT, CODE as LIMIT_CODE, SEARCH as LIMIT_SEARCH, GuestLimits
 from .memory import LocalMemory, Memory, NoMemory, PineconeMemory, personal_project
 from .policy import GuestPolicy
 from .reader import find_url, read_and_summarize, search_and_summarize
@@ -125,10 +125,14 @@ Shortcuts: /status /repos /diff /remember /recall /read /reset /model /stickers 
 GUEST_HELP = """Chit: a coding agent on a Fly.io Sprite.
 
 You're in guest mode, so we stay in the demo/ folder of coderhema/chit.
-Say "run the demo tests and fix what's failing" — I'll run them, propose a fix,
-and send you a diff card. Approve shows a simulated PR (nothing is pushed).
+Say "fix the failing test in demo" — I'll run the tests, propose a fix,
+and send you a diff card. Tap View changes to see the diff.
+Approve shows a simulated PR (nothing is pushed).
 
-Just type normally. You get a few tries per day. Shortcuts: /help /status /repos /diff /remember /recall /reset"""
+You can chat, run the demo, and search the web (say "search the web for X"
+or paste a link). You cannot push to the real repo or change settings.
+
+Shortcuts: /help /status /repos /diff /remember /recall /read /search /reset"""
 
 GUEST_SYSTEM = """You are talking to a guest, not the owner. Strict limits:
 - You may only use the cloned coderhema/chit repo, and only files under demo/.
@@ -318,8 +322,15 @@ class App:
         agent = Agent(model, Toolbox(workspace, memory, github), cfg.max_agent_steps)
         if messenger is None:
             messenger = Telegram(cfg.telegram_api_url) if cfg.telegram_api_url else ConsoleMessenger()
-        limits = GuestLimits(cfg.data_dir / "guest_limits.json",
-                             cfg.guest_daily_limit, cfg.guest_global_daily_limit)
+        limits = GuestLimits(
+            cfg.data_dir / "guest_limits.json",
+            chat_per_chat=cfg.guest_daily_limit,
+            code_per_chat=cfg.guest_code_daily_limit,
+            search_per_chat=cfg.guest_search_daily_limit,
+            chat_global=cfg.guest_global_daily_limit,
+            code_global=cfg.guest_code_global_daily_limit,
+            search_global=cfg.guest_search_global_daily_limit,
+        )
         settings = _read_json(cfg.data_dir / "settings.json")
         enabled = cfg.stickers and settings.get("stickers", True)
         app = cls(cfg, agent, messenger, memory, github is not None, limits, model,
@@ -836,17 +847,17 @@ class App:
         if cmd in {"/start", "/help"}:
             help_text = OWNER_HELP if role == "owner" else GUEST_HELP
             if role == "guest" and self.limits:
-                left, _ = self.limits.remaining(chat_id)
-                help_text += f"\nTries left today: {left}."
+                help_text += "\n" + self.limits.remaining_text(chat_id)
             kind = "start" if cmd == "/start" else "help"
             return help_text + f"\n\nYour chat id: {chat_id}", kind
         if cmd == "/status":
             if role == "guest":
-                left, _ = self.limits.remaining(chat_id) if self.limits else (0, 0)
+                left = self.limits.remaining_text(chat_id) if self.limits else ""
                 return ((f"Guest mode: you can try the {self.cfg.guest_subdir}/ folder "
                          f"of {self.cfg.guest_repo_url}.\n"
-                         f"Tries left today: {left}.\n"
-                         "Approve shows a simulated PR — nothing is pushed."), "status")
+                         + (left + "\n" if left else "")
+                         + "Approve shows a simulated PR — nothing is pushed."
+                         " You can also search the web or paste a link."), "status")
             self.refresh_connectors()
             return self.status_text(), "status"
         if cmd == "/repos":
@@ -876,12 +887,14 @@ class App:
         if cmd == "/recall":
             return self._recall_cmd(chat_id, agent, text), "memory"
         if cmd == "/read":
-            if role != "owner":
-                return "That's an owner-only command.", "read"
+            denied = self._take_guest_limit(chat_id, role, LIMIT_SEARCH, need_apify=True)
+            if denied:
+                return denied, "read"
             return self._read_cmd(text), "read"
         if cmd == "/search":
-            if role != "owner":
-                return "That's an owner-only command.", "search"
+            denied = self._take_guest_limit(chat_id, role, LIMIT_SEARCH, need_apify=True)
+            if denied:
+                return denied, "search"
             return self._search_cmd(text), "search"
         if cmd == "/model":
             if role != "owner":
@@ -905,10 +918,11 @@ class App:
         if cancel is not None and cancel.is_set():
             raise ReplyCancelled()
         if role == "guest" and self.limits:
-            reason = self.limits.deny_reason(chat_id)
+            kind = LIMIT_CODE if (intent and intent.action == CODE) else LIMIT_CHAT
+            reason = self.limits.deny_reason(chat_id, kind)
             if reason:
                 return reason, "error"
-            self.limits.consume(chat_id)
+            self.limits.consume(chat_id, kind)
         def on_tool(name: str) -> None:
             try:
                 self.messenger.send_typing(chat_id)
@@ -984,13 +998,14 @@ class App:
         if a == "diff":  # not the callback code DIFF ('df')
             return self._respond(chat_id, "/diff")
         if a == READ_URL:
-            if role != "owner":
-                return ("I can only read links for the owner, to keep costs down. "
-                        "Paste the part you care about and I'll help with it."), "read"
+            denied = self._take_guest_limit(chat_id, role, LIMIT_SEARCH, need_apify=True)
+            if denied:
+                return denied, "read"
             return self._read_cmd(text), "read"
         if a == SEARCH_WEB:
-            if role != "owner":
-                return "That's an owner-only command.", "search"
+            denied = self._take_guest_limit(chat_id, role, LIMIT_SEARCH, need_apify=True)
+            if denied:
+                return denied, "search"
             return self._search_cmd(text), "search"
         return None  # CODE and CHAT go to the agent
 
@@ -1047,6 +1062,19 @@ class App:
     def _arg(text: str) -> str:
         parts = text.split(maxsplit=1)
         return parts[1].strip() if len(parts) > 1 else ""
+
+    def _take_guest_limit(self, chat_id: int, role: str, kind: str,
+                           need_apify: bool = False) -> str | None:
+        """Consume a guest allowance, or return a user-facing denial. Owners skip this."""
+        if role != "guest" or not self.limits:
+            return None
+        if need_apify and self.apify is None:
+            return None
+        reason = self.limits.deny_reason(chat_id, kind)
+        if reason:
+            return reason
+        self.limits.consume(chat_id, kind)
+        return None
 
     def _remember_cmd(self, chat_id: int, agent: Agent, text: str) -> str:
         note = self._arg(text)

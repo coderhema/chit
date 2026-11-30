@@ -144,8 +144,9 @@ class NaturalAppTest(unittest.TestCase):
     def test_status_without_slash(self):
         self.assertIn("Running on a Sprite", self.say("are you online?"))
 
-    def test_link_for_guest_is_polite(self):
-        self.assertIn("only read links for the owner", self.say("https://example.com", chat_id=7))
+    def test_link_for_guest_uses_the_page_reader(self):
+        # Guests may read links; without Apify they get the same setup message as the owner.
+        self.assertIn("page reader is off", self.say("https://example.com", chat_id=7).lower())
 
     def test_link_for_owner_without_apify(self):
         self.assertIn("page reader is off", self.say("look at https://example.com"))

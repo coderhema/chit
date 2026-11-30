@@ -60,7 +60,11 @@ An approval or a change card also keeps running.
 Guests can try the `demo/` folder in this repo.
 A guest sees a practice pull request.
 Chit does not push a guest change.
-Guests get a small number of tries each day.
+Guests can chat, run the demo, and search the web.
+Each guest can send up to 100 chat messages a day.
+Each guest can run up to 20 demo coding jobs a day.
+Each guest can run up to 20 web searches a day.
+A guest cannot push a change to the real repo.
 
 ## Built with
 
