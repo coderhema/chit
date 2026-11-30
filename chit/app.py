@@ -914,12 +914,20 @@ class App:
                     and fast != self.current_model()):
                 kwargs["model"] = fast
                 log.info("plain chat: using fast model %s", fast)
+        elif not self.cfg.mock_llm and isinstance(self._llm, LLM):
+            code = self.cfg.code_chat_model
+            if code and code != self.current_model():
+                kwargs["model"] = code
+                log.info("coding task: using %s", code)
         try:
             return agent.handle(chat_id, text, **kwargs), "agent"
         except ReplyCancelled:
             raise
         except ReplyTimeout:
             raise
+        except TimeoutError:
+            log.exception("agent timed out waiting for the model")
+            return "The model took too long. Please try again.", "error"
         except Exception as exc:
             log.exception("agent failed")
             return f"Something went wrong: {exc}", "error"

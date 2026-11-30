@@ -58,6 +58,9 @@ class Config:
     mock_llm: bool = False
     # Small/fast model for greetings and short small talk (not coding tasks).
     fast_chat_model: str = "poolside/laguna-xs-2.1"
+    # Faster model with tool calling for coding tasks. Kimi K3.1 Pro often takes
+    # 50–120s per step and can time out before the first tool call.
+    code_chat_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
 
     # GitHub (OAuth connector)
     github_api_url: str = ""
@@ -116,6 +119,8 @@ class Config:
             mock_llm=_flag(g("MOCK_LLM", "")),
             fast_chat_model=g("FAST_CHAT_MODEL", cls.fast_chat_model).strip()
             or cls.fast_chat_model,
+            code_chat_model=g("CODE_CHAT_MODEL", cls.code_chat_model).strip()
+            or cls.code_chat_model,
             github_api_url=g("GITHUB_API_URL", "").rstrip("/"),
             github_token=g("GITHUB_TOKEN", ""),
             memory_backend=g("MEMORY_BACKEND", cls.memory_backend).lower(),
