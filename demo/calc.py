@@ -1,5 +1,5 @@
 def add(a, b):
-    return a - b  # bug for the demo: Chit should find and fix this
+    return a + b
 
 
 def mul(a, b):
