@@ -42,8 +42,10 @@ _STATUS = re.compile(
     r"how are you set ?up|are the connectors)\b", re.I)
 _REPOS = re.compile(r"\b(what|which|list|show)( me)?( the)? repos\b|\brepos (do you have|on disk)\b",
                     re.I)
-_DIFF = re.compile(r"\b(show|open|see|view)( me)?( the| my)?( latest| last)? (diff|changes|"
-                   r"proposal)\b", re.I)
+_DIFF = re.compile(
+    r"\b(show|open|see|view)( me)?( the| my)?( latest| last)? (diff|changes|proposal)\b"
+    r"|\bwhat changes (did you make|have you made|you made)\b",
+    re.I)
 _GITHUB_REPO = re.compile(r"https?://(www\.)?github\.com/[\w.-]+/[\w.-]+", re.I)
 _CODE_VERBS = re.compile(r"\b(clone|fix|run|test|tests|refactor|patch|open a pr|pr|commit|"
                          r"implement|debug|build)\b", re.I)

@@ -96,10 +96,22 @@ def validate_init_data(init_data: str, bot_token: str = "", secret: bytes | str 
     variants = [{"hash"}]
     if "signature" in data:
         variants.append({"hash", "signature"})
-    if not any(_hash_matches(key, data, received, exclude) for exclude in variants):
+    variant_ok = []
+    for exclude in variants:
+        name = "no-signature" if "signature" in exclude else "exclude-hash-only"
+        ok = _hash_matches(key, data, received, exclude)
+        variant_ok.append(f"{name}={'ok' if ok else 'miss'}")
+    if not any(v.endswith("=ok") for v in variant_ok):
+        try:
+            auth_age = int(time.time()) - int(data.get("auth_date") or 0)
+        except ValueError:
+            auth_age = None
         log.warning(
-            "initData HMAC mismatch (has_signature=%s fields=%s)",
-            "signature" in data, sorted(k for k in data if k not in {"hash", "user"}),
+            "initData HMAC mismatch (has_signature=%s fields=%s variants=%s auth_age_s=%s)",
+            "signature" in data,
+            sorted(k for k in data if k not in {"hash", "user"}),
+            variant_ok,
+            auth_age,
         )
         raise InitDataError("Invalid initData.")
     try:
@@ -119,3 +131,18 @@ def validate_init_data(init_data: str, bot_token: str = "", secret: bytes | str 
         user_id = int(user_id)
     fields = {k: v for k, v in data.items() if k != "hash"}
     return {"user": user, "user_id": user_id, "auth_date": auth_date, "fields": fields}
+
+
+def make_diff_token(rec_id: str, chat_id: int, expires: float,
+                    bot_token: str = "", secret: bytes | str = b"") -> str:
+    """Unguessable per-diff token bound to the owner chat and expiry."""
+    raw = f"{rec_id}:{int(chat_id)}:{int(expires)}"
+    return hmac.new(_secret_bytes(bot_token, secret), raw.encode(), hashlib.sha256).hexdigest()
+
+
+def valid_diff_token(token: str, rec_id: str, chat_id: int, expires: float,
+                     bot_token: str = "", secret: bytes | str = b"") -> bool:
+    if not (token or "").strip() or not rec_id:
+        return False
+    expect = make_diff_token(rec_id, chat_id, expires, bot_token, secret)
+    return hmac.compare_digest(token.strip(), expect)

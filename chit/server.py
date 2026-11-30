@@ -131,9 +131,10 @@ def make_handler(app: App):
             html = MINIAPP_HTML.read_text()
             rec_id = (query.get("id") or [""])[0]
             init = self._init_data(query)
-            if rec_id and init:
+            access = (query.get("t") or [""])[0]
+            if rec_id and (init or access):
                 try:
-                    payload = app.load_diff_for(rec_id, init)
+                    payload = app.load_diff_for(rec_id, init, access_token=access)
                     boot = json.dumps(payload)
                     html = html.replace(
                         "<div id=\"main\">",
@@ -143,7 +144,9 @@ def make_handler(app: App):
                 except InitDataError:
                     pass  # page JS will fetch and show the error
             self._send_bytes(200, html.encode(), "text/html; charset=utf-8", [
-                ("Cache-Control", "no-store"),
+                ("Cache-Control", "no-store, no-cache, must-revalidate"),
+                ("Pragma", "no-cache"),
+                ("Expires", "0"),
                 ("Content-Security-Policy",
                  "default-src 'self'; img-src 'self' data:; "
                  "style-src 'self' 'unsafe-inline'; "
@@ -154,7 +157,9 @@ def make_handler(app: App):
         def _serve_diff_api(self, query: dict[str, list[str]]) -> None:
             rec_id = (query.get("id") or [""])[0]
             try:
-                payload = app.load_diff_for(rec_id, self._init_data(query))
+                payload = app.load_diff_for(
+                    rec_id, self._init_data(query),
+                    access_token=(query.get("t") or [""])[0])
             except InitDataError as exc:
                 self._send(403, {"error": str(exc)})
                 return
@@ -173,8 +178,9 @@ def make_handler(app: App):
             rec_id = str(body.get("id") or "")
             action = str(body.get("action") or "")
             init = self._init_data() or str(body.get("initData") or "")
+            access = str(body.get("t") or "")
             try:
-                message = app.handle_miniapp_action(rec_id, action, init)
+                message = app.handle_miniapp_action(rec_id, action, init, access_token=access)
             except InitDataError as exc:
                 self._send(403, {"error": str(exc)})
                 return

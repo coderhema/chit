@@ -52,6 +52,7 @@ class DiffCommandTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.app = make_app(self.tmp, PUBLIC_URL="https://chit.example",
+                            TELEGRAM_BOT_TOKEN="test-bot-token-do-not-use",
                             OWNER_CHAT_ID="1", GUEST_MODE="on")
 
     def say(self, text, chat_id=1):
@@ -89,8 +90,13 @@ class DiffCommandTest(unittest.TestCase):
         self.assertEqual(chat_id, 1)
         self.assertIn("Fix subtract", text)
         self.assertIn("demo", text)
-        self.assertEqual(buttons, [("View changes", "web_app",
-                                    f"https://chit.example/app/diff?id={rec.id}")])
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(buttons[0][0], "View changes")
+        self.assertEqual(buttons[0][1], "web_app")
+        url = buttons[0][2]
+        self.assertIn(f"/app/diff?id={rec.id}", url)
+        self.assertIn("&t=", url)
+        self.assertIn("&v=", url)
 
     def test_other_chat_and_expired_are_hidden(self):
         rec = self.app.diffs.put(

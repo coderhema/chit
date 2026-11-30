@@ -216,6 +216,24 @@ class MiniAppHttpTest(unittest.TestCase):
         self.assertIn("id=\"boot\"", page)
         self.assertNotIn(TOKEN, page)
 
+    def test_signed_token_opens_diff_without_init_data(self):
+        from chit.initdata import make_diff_token
+        rec = self.app.diffs.get(self.rec_id)
+        token = make_diff_token(rec.id, rec.chat_id, rec.expires, bot_token=TOKEN)
+        with self._open(f"/api/diff?id={self.rec_id}&t={token}") as resp:
+            payload = json.loads(resp.read())
+        self.assertEqual(payload["title"], "Fix subtract")
+        # wrong token is rejected
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._open(f"/api/diff?id={self.rec_id}&t=deadbeef")
+        self.assertEqual(ctx.exception.code, 403)
+        ctx.exception.close()
+        # page SSR-boots from the token so Telegram webview cache cannot block it
+        with self._open(f"/app/diff?id={self.rec_id}&t={token}&v=3") as resp:
+            page = resp.read().decode()
+        self.assertIn("id=\"boot\"", page)
+        self.assertIn("demo/calc.py", page)
+
     def test_access_control(self):
         owner = sign_init_data(1, bot_token=TOKEN)
         other = sign_init_data(99, bot_token=TOKEN)
@@ -285,3 +303,31 @@ class MiniAppActionTest(unittest.TestCase):
         self.assertIn("Simulated PR", result)
         self.assertEqual(app.diffs.get(rec.id).status, "approved")
         self.assertIn("Simulated PR", app.messenger.sent[-1][1])
+
+
+class ViewChangesButtonTest(unittest.TestCase):
+    def test_plain_chat_does_not_get_view_changes(self):
+        tmp = Path(tempfile.mkdtemp())
+        app = _app_with_public(tmp)
+        app.diffs.put(chat_id=1, proposal_id="p1", repo="demo", title="Fix subtract",
+                      body="", stat="ok", diff=SAMPLE, simulate=False)
+        app.handle_update({"update_id": 1, "message": {"chat": {"id": 1}, "text": "how are you?"}})
+        labels = [b[0] for _, _, buttons in app.messenger.cards for b in buttons]
+        self.assertNotIn("View changes", labels)
+
+    def test_what_changes_shows_button_only_when_a_diff_exists(self):
+        tmp = Path(tempfile.mkdtemp())
+        app = _app_with_public(tmp)
+        app.handle_update({"update_id": 1, "message": {"chat": {"id": 1},
+                                                      "text": "what changes did you make"}})
+        self.assertFalse(app.messenger.cards)
+        rec = app.diffs.put(chat_id=1, proposal_id="p1", repo="demo", title="Fix subtract",
+                            body="", stat="ok", diff=SAMPLE, simulate=False)
+        app.handle_update({"update_id": 2, "message": {"chat": {"id": 1},
+                                                      "text": "what changes did you make"}})
+        self.assertTrue(app.messenger.cards)
+        _, _, buttons = app.messenger.cards[-1]
+        self.assertEqual(buttons[0][0], "View changes")
+        self.assertEqual(buttons[0][1], "web_app")
+        self.assertIn(rec.id, buttons[0][2])
+        self.assertIn("&t=", buttons[0][2])

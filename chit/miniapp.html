@@ -124,6 +124,7 @@
     (function () {
       const params = new URLSearchParams(location.search);
       const id = params.get("id") || "";
+      const access = params.get("t") || "";
       const tg = window.Telegram && window.Telegram.WebApp;
       if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
 
@@ -139,6 +140,12 @@
       applyTheme();
 
       const initData = (tg && tg.initData) || params.get("init") || "";
+      function apiUrl(path) {
+        const u = new URL(path, location.origin);
+        if (id) u.searchParams.set("id", id);
+        if (access) u.searchParams.set("t", access);
+        return u.pathname + u.search;
+      }
 
       function el(tag, attrs, kids) {
         const n = document.createElement(tag);
@@ -242,10 +249,10 @@
         const btn = tg && tg.MainButton;
         if (btn && btn.showProgress) btn.showProgress();
         try {
-          const res = await fetch("/api/diff/action", {
+          const res = await fetch(apiUrl("/api/diff/action"), {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
-            body: JSON.stringify({ id: id, action: action })
+            body: JSON.stringify({ id: id, action: action, t: access })
           });
           const body = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(body.error || ("HTTP " + res.status));
@@ -278,7 +285,7 @@
         document.getElementById("main").innerHTML = '<div class="error">Missing diff id.</div>';
         return;
       }
-      fetch("/api/diff?id=" + encodeURIComponent(id), {
+      fetch(apiUrl("/api/diff"), {
         headers: { "X-Telegram-Init-Data": initData }
       }).then(async (res) => {
         const body = await res.json().catch(() => ({}));

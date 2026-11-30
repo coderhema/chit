@@ -21,7 +21,7 @@ from .diffstore import DiffStore
 from .automem import AutoMemory, worth_checking
 from .intent import CHAT, CODE, DIFF, READ_URL, RECALL, REMEMBER, REPOS, STATUS, route
 from .jev_review import review_diff
-from .initdata import InitDataError, validate_init_data
+from .initdata import InitDataError, make_diff_token, valid_diff_token, validate_init_data
 from .limits import GuestLimits
 from .memory import LocalMemory, Memory, NoMemory, PineconeMemory, personal_project
 from .policy import GuestPolicy
@@ -46,6 +46,7 @@ BUSY_CODE = ("I'm still working on the last coding task. I'll keep going with th
              "Send a normal question if you want a chat reply now.")
 TIMEOUT_REPLY = "That took too long. Try a shorter request, or ask me again."
 CODE_ACK = "On it. I'll send what I find when I'm done."
+MINIAPP_V = "3"  # bump to cache-bust Telegram's webview
 PLAIN_CHAT_MAX_TOKENS = 256
 EXPLAIN_MAX_TOKENS = 700
 _EXPLAIN = re.compile(r"\b(explain|how (do|does|can|should) (i|you|it|we)|what is|what are|"
@@ -739,8 +740,7 @@ class App:
                 rec = self.diffs.put(
                     chat_id=chat_id, proposal_id=p.id, repo=p.repo, title=p.title,
                     body=p.body, stat=p.stat, diff=patch, simulate=p.simulate)
-                url = f"{self.cfg.public_url}/app/diff?id={rec.id}"
-                buttons.append(("View changes", "web_app", url))
+                buttons.append(("View changes", "web_app", self._diff_app_url(rec)))
             self.messenger.send_card(chat_id, text, buttons, per_row=3)
 
     def _handle_callback(self, query: dict) -> None:
@@ -801,7 +801,17 @@ class App:
             pulse.stop()
             lock.release()
 
+    def _diff_app_url(self, rec) -> str:
+        """Mini App link with a signed access token and a cache-busting version."""
+        url = f"{self.cfg.public_url}/app/diff?id={rec.id}&v={MINIAPP_V}"
+        try:
+            token = make_diff_token(rec.id, rec.chat_id, rec.expires, *self.miniapp_secret())
+        except InitDataError:
+            return url
+        return url + f"&t={token}"
+
     def _latest_diff_reply(self, chat_id: int) -> tuple[str, str]:
+
         """Open the user's most recent unexpired diff, or a friendly empty message."""
         rec = self.diffs.latest_for_chat(chat_id) if self.diffs is not None else None
         if rec is None:
@@ -809,8 +819,8 @@ class App:
                     "I'll send a diff card — or ask me to fix something first.", "diff")
         text = f"Latest diff: {rec.title}\nRepo: {rec.repo}\n{rec.stat}"
         if self.cfg.public_url:
-            url = f"{self.cfg.public_url}/app/diff?id={rec.id}"
-            self.messenger.send_card(chat_id, text, [("View changes", "web_app", url)], per_row=1)
+            self.messenger.send_card(chat_id, text, [("View changes", "web_app",
+                                                      self._diff_app_url(rec))], per_row=1)
             return "", "diff"
         return text + "\n(The Mini App URL isn't configured.)", "diff"
 
@@ -963,7 +973,7 @@ class App:
             return self._respond(chat_id, "/status")
         if a == REPOS:
             return self._respond(chat_id, "/repos")
-        if a == DIFF:
+        if a == "diff":  # not the callback code DIFF ('df')
             return self._respond(chat_id, "/diff")
         if a == READ_URL:
             if role != "owner":
@@ -1070,18 +1080,26 @@ class App:
         """(bot_token, webapp_secret_hex) used to validate initData."""
         return self.cfg.telegram_bot_token, self.cfg.telegram_webapp_secret
 
-    def load_diff_for(self, rec_id: str, init_data: str) -> dict:
-        user_id = validate_init_data(init_data, *self.miniapp_secret())["user_id"]
+    def _authorize_diff(self, rec_id: str, init_data: str, access_token: str = ""):
         rec = self.diffs.get(rec_id) if self.diffs else None
-        if rec is None or rec.chat_id != user_id:
+        if rec is None:
             raise InitDataError("This diff is gone or isn't yours.")
-        return rec.as_public()
+        token_ok = valid_diff_token(
+            access_token, rec.id, rec.chat_id, rec.expires, *self.miniapp_secret())
+        if token_ok:
+            log.info("diff %s authorized by per-diff token", rec.id)
+            return rec
+        user_id = validate_init_data(init_data, *self.miniapp_secret())["user_id"]
+        if rec.chat_id != user_id:
+            raise InitDataError("This diff is gone or isn't yours.")
+        return rec
 
-    def handle_miniapp_action(self, rec_id: str, action: str, init_data: str) -> str:
-        user_id = validate_init_data(init_data, *self.miniapp_secret())["user_id"]
-        rec = self.diffs.get(rec_id) if self.diffs else None
-        if rec is None or rec.chat_id != user_id:
-            raise InitDataError("This diff is gone or isn't yours.")
+    def load_diff_for(self, rec_id: str, init_data: str, access_token: str = "") -> dict:
+        return self._authorize_diff(rec_id, init_data, access_token).as_public()
+
+    def handle_miniapp_action(self, rec_id: str, action: str, init_data: str,
+                              access_token: str = "") -> str:
+        rec = self._authorize_diff(rec_id, init_data, access_token)
         if rec.status != "open":
             return f"That proposal was already {rec.status}."
         if action not in {"approve", "discard"}:
