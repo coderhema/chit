@@ -264,6 +264,7 @@ class TimeoutConfigTest(unittest.TestCase):
         self.assertEqual(cfg.llm_timeout, 60)
         self.assertEqual(cfg.max_agent_steps, 15)
         self.assertEqual(CODE_MAX_STEPS, 15)
+        self.assertEqual(DEMO_FIX_STEPS, 15)
         self.assertEqual(CODE_TIMEOUT, 180.0)
         client = LLM("https://example.invalid/v1", "m", "e")
         self.assertEqual(client.timeout, 60)
