@@ -10,7 +10,7 @@ from pathlib import Path
 from chit.clients import Apify, Jev, Pinecone
 from chit.jev_review import QUESTIONS, format_review, review_diff
 from chit.memory import PineconeMemory, personal_project
-from chit.reader import find_url, read_and_summarize
+from chit.reader import find_url, read_and_summarize, search_and_summarize, search_query
 from .helpers import FakeTransport, make_origin_repo
 from .test_agent_app import make_app
 
@@ -184,7 +184,60 @@ class ApifyReadTest(unittest.TestCase):
         out = read_and_summarize(FakeApify(), LLM(), "https://x.dev")
         self.assertIn("A hackathon page.", out)
         self.assertIn("fetched with Apify", out)
+
         self.assertEqual(find_url("/read <https://x.dev/a>."), "https://x.dev/a")
+
+    def test_search_runs_rag_web_browser_with_a_query(self):
+        items = [
+            {"metadata": {"url": "https://fly.io/sprites", "title": "Sprites"},
+             "markdown": "A Sprite is a small Linux computer on Fly.io."},
+            {"metadata": {"url": "https://docs.fly.io/sprites", "title": "Docs"},
+             "markdown": "Sprites can sleep when idle."},
+        ]
+        fake = FakeTransport({
+            ("POST", "/runs"): {"data": {"id": "r1", "status": "READY"}},
+            ("GET", "/actor-runs/r1"): {"data": {"id": "r1", "status": "SUCCEEDED",
+                                                 "defaultDatasetId": "d1"}},
+            ("GET", "/datasets/d1/items"): items,
+        })
+        hits = Apify("https://gw/apify/c", transport=fake).search(
+            "Fly.io Sprites", sleep=lambda s: None)
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(hits[0]["title"], "Sprites")
+        self.assertEqual(fake.calls[0][3]["query"], "Fly.io Sprites")
+        self.assertEqual(fake.calls[0][3]["maxResults"], 3)
+
+    def test_search_command_is_owner_only(self):
+        tmp = Path(tempfile.mkdtemp())
+        app = make_app(tmp, ALLOWED_CHAT_IDS="1", GUEST_MODE="on")
+        say = lambda t, c=1, u=[0]: (u.__setitem__(0, u[0] + 1), app.handle_update(
+            {"update_id": u[0], "message": {"chat": {"id": c}, "text": t}}),
+            app.messenger.sent[-1][1])[2]
+        self.assertIn("Apify connector isn't set up", say("search the web for Fly.io Sprites"))
+        app.apify = Apify("https://gw/apify/c", transport=self.fake())
+        out = say("search the web for Fly.io Hacksgiving")
+        self.assertIn("https://fly.io/hacksgiving", out)
+        self.assertIn("Hacksgiving", out)
+        self.assertIn("owner-only", say("look up Fly.io Sprites", c=5))
+        self.assertEqual(search_query("search the web for Fly.io Sprites"), "Fly.io Sprites")
+        self.assertEqual(search_query("/search NVIDIA NIM"), "NVIDIA NIM")
+
+    def test_search_and_summarize_lists_sources(self):
+        class LLM:
+            def chat(self, messages, tools=None, max_tokens=None, model=None):
+                return {"content": "Short answer."}
+
+        class FakeApify:
+            def search(self, query):
+                self.query = query
+                return [{"url": "https://a.example", "title": "A", "markdown": "aaa"},
+                        {"url": "https://b.example", "title": "B", "markdown": "bbb"}]
+        out = search_and_summarize(FakeApify(), LLM(), "look up example topic")
+        self.assertIn("Short answer.", out)
+        self.assertIn("https://a.example", out)
+        self.assertIn("https://b.example", out)
+        self.assertIn("fetched with Apify", out)
+
 
 
 if __name__ == "__main__":

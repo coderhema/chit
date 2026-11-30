@@ -17,8 +17,8 @@ from .stickers import is_plain_chat
 
 log = logging.getLogger(__name__)
 
-REMEMBER, RECALL, READ_URL, CODE, STATUS, REPOS, DIFF, CHAT = (
-    "remember", "recall", "read_url", "code", "status", "repos", "diff", "chat")
+REMEMBER, RECALL, READ_URL, SEARCH_WEB, CODE, STATUS, REPOS, DIFF, CHAT = (
+    "remember", "recall", "read_url", "search_web", "code", "status", "repos", "diff", "chat")
 
 
 @dataclass
@@ -45,6 +45,13 @@ _REPOS = re.compile(r"\b(what|which|list|show)( me)?( the)? repos\b|\brepos (do 
 _DIFF = re.compile(
     r"\b(show|open|see|view)( me)?( the| my)?( latest| last)? (diff|changes|proposal)\b"
     r"|\bwhat changes (did you make|have you made|you made)\b",
+    re.I)
+_SEARCH = re.compile(
+    r"^\s*(please\s+)?("
+    r"search the web(\s+for)?|search online(\s+for)?|google|"
+    r"do a web search(\s+for)?|search (the web|online)|"
+    r"look up( on the web| online)?"
+    r")\s*[:\-]?\s*(?P<q>.+)$",
     re.I)
 _GITHUB_REPO = re.compile(r"https?://(www\.)?github\.com/[\w.-]+/[\w.-]+", re.I)
 _CODE_VERBS = re.compile(r"\b(clone|fix|run|test|tests|refactor|patch|open a pr|pr|commit|"
@@ -92,6 +99,9 @@ def route(text: str, jev=None, threshold: float = 0.6) -> Intent:
         return Intent(REMEMBER, m.group("rest").strip())
     if _RECALL.search(raw):
         return Intent(RECALL, raw)
+    m = _SEARCH.match(raw)
+    if m and not _ACT_ON_REPO.search(raw) and not _DEMO_WORK.search(raw):
+        return Intent(SEARCH_WEB, (m.group("q") or "").strip())
     if _STATUS.search(raw):
         return Intent(STATUS)
     if _REPOS.search(raw):

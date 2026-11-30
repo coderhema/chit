@@ -1,4 +1,4 @@
-"""/read <url>: fetch a page with Apify's RAG Web Browser and summarize it."""
+"""/read <url> and web search: fetch pages with Apify's RAG Web Browser and summarize them."""
 
 from __future__ import annotations
 
@@ -39,3 +39,45 @@ def read_and_summarize(apify, llm, url: str, model: str | None = None,
     msg = llm.chat(messages, None, max_tokens=500, model=model)
     summary = (msg.get("content") or "").strip() or markdown[:1500]
     return f"{summary}\n\nSource: {page.get('url') or url} (fetched with Apify)"
+
+
+SEARCH_PROMPT = """Sum up these web search results for someone reading on a phone in Telegram.
+Talk like a friend: short, plain sentences and everyday words.
+Start with one or two lines that answer the question.
+Then give 3 to 6 short bullets with the facts that matter.
+Only use what the results say. If they are thin, say so.
+Do not invent links."""
+
+
+def search_query(text: str) -> str:
+    """Strip a leading 'search the web for' / 'look up' style prefix."""
+    raw = (text or "").strip()
+    raw = re.sub(r"^/search\b\s*", "", raw, flags=re.I)
+    raw = re.sub(
+        r"^(please\s+)?((search|look)\s+((the|on)\s+)?(web|online)\s+(for\s+)?|"
+        r"search\s+for\s+|google\s+|do\s+a\s+web\s+search\s+(for\s+)?|"
+        r"look\s+up\s+(on\s+the\s+web\s+|online\s+)?)[:\-]?\s*",
+        "", raw, flags=re.I)
+    return raw.strip(" ?") or (text or "").strip()
+
+
+def search_and_summarize(apify, llm, query: str, model: str | None = None) -> str:
+    q = search_query(query)
+    pages = [p for p in (apify.search(q) or []) if (p.get("markdown") or p.get("url"))]
+    if not pages:
+        return f"I couldn't find web results for {q!r}."
+    sources = []
+    chunks = []
+    for page in pages[:3]:
+        url = page.get("url") or ""
+        title = page.get("title") or url or "Result"
+        if url:
+            sources.append(f"- {title}: {url}")
+        chunks.append(f"Title: {title}\nURL: {url}\n{(page.get('markdown') or '')[:4000]}")
+    if llm is None:
+        return f"Results for {q}:\n" + "\n".join(sources)
+    messages = [{"role": "system", "content": SEARCH_PROMPT},
+                {"role": "user", "content": f"They asked: {q}\n\n" + "\n\n".join(chunks)}]
+    msg = llm.chat(messages, None, max_tokens=500, model=model)
+    summary = (msg.get("content") or "").strip() or "Here is what I found."
+    return summary + "\n\nSources (fetched with Apify):\n" + "\n".join(sources)

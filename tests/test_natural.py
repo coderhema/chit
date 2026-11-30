@@ -10,8 +10,8 @@ from pathlib import Path
 
 from chit.agent import SYSTEM_PROMPT, needs_memory
 from chit.automem import AutoMemory, calendar_hint, now_line, worth_checking
-from chit.intent import (CHAT, CODE, DIFF, READ_URL, RECALL, REMEMBER, REPOS, STATUS,
-                         route)
+from chit.intent import (CHAT, CODE, DIFF, READ_URL, RECALL, REMEMBER, REPOS,
+                         SEARCH_WEB, STATUS, route)
 from chit.memory import LocalMemory, personal_project
 from .test_agent_app import make_app
 
@@ -34,6 +34,9 @@ class RouteTest(unittest.TestCase):
         ("what have I told you", RECALL),
         ("https://example.com", READ_URL),
         ("can you sum up this page https://fly.io/hacksgiving", READ_URL),
+        ("search the web for Fly.io Hacksgiving", SEARCH_WEB),
+        ("look up Fly.io Sprites", SEARCH_WEB),
+        ("look up the demo folder", CODE),
         ("clone https://github.com/coderhema/chit and run the demo tests", CODE),
         ("fix the failing test in demo", CODE),
         ("are you online?", STATUS),

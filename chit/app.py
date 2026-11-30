@@ -19,13 +19,13 @@ from .clients import LLM, Apify, GitHub, Jev, Pinecone, Telegram
 from .config import Config
 from .diffstore import DiffStore
 from .automem import AutoMemory, worth_checking
-from .intent import CHAT, CODE, DIFF, READ_URL, RECALL, REMEMBER, REPOS, STATUS, route
+from .intent import CHAT, CODE, DIFF, READ_URL, RECALL, REMEMBER, REPOS, SEARCH_WEB, STATUS, route
 from .jev_review import review_diff
 from .initdata import InitDataError, make_diff_token, valid_diff_token, validate_init_data
 from .limits import GuestLimits
 from .memory import LocalMemory, Memory, NoMemory, PineconeMemory, personal_project
 from .policy import GuestPolicy
-from .reader import find_url, read_and_summarize
+from .reader import find_url, read_and_summarize, search_and_summarize
 from .stickers import (REACTION_EMOJI, StickerPolicy, classify_reaction, classify_reply,
                        is_plain_chat, load_pack, pack_meta)
 from .demofix import (CODE_MAX_STEPS, DEMO_FIX_STEPS, collect_demo_brief,
@@ -879,6 +879,10 @@ class App:
             if role != "owner":
                 return "That's an owner-only command.", "read"
             return self._read_cmd(text), "read"
+        if cmd == "/search":
+            if role != "owner":
+                return "That's an owner-only command.", "search"
+            return self._search_cmd(text), "search"
         if cmd == "/model":
             if role != "owner":
                 return "That's an owner-only command. Guests always use the default model.", "model"
@@ -980,6 +984,10 @@ class App:
                 return ("I can only read links for the owner, to keep costs down. "
                         "Paste the part you care about and I'll help with it."), "read"
             return self._read_cmd(text), "read"
+        if a == SEARCH_WEB:
+            if role != "owner":
+                return "That's an owner-only command.", "search"
+            return self._search_cmd(text), "search"
         return None  # CODE and CHAT go to the agent
 
     def _automem(self):
@@ -1075,6 +1083,21 @@ class App:
         except Exception as exc:
             log.exception("read failed")
             return f"Couldn't read that page: {exc}"
+
+    def _search_cmd(self, text: str) -> str:
+        from .reader import search_query
+        query = search_query(text)
+        if not query:
+            return "Send /search followed by what to look up, e.g. /search Fly.io Sprites"
+        if self.apify is None:
+            return "Web search is off: the Apify connector isn't set up (APIFY_API_URL)."
+        llm = self._llm if isinstance(self._llm, LLM) else None
+        fast = self.cfg.fast_chat_model or None
+        try:
+            return search_and_summarize(self.apify, llm, query, model=fast)
+        except Exception as exc:
+            log.exception("search failed")
+            return f"Couldn't search the web: {exc}"
 
     def miniapp_secret(self) -> tuple[str, str]:
         """(bot_token, webapp_secret_hex) used to validate initData."""

@@ -284,13 +284,12 @@ class Apify(JsonClient):
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         super().__init__(base_url, headers, transport, timeout=timeout)
 
-    def fetch_page(self, url: str, wait_seconds: float = 80, sleep=time.sleep) -> dict:
-        """{'url', 'title', 'markdown'} for one URL (empty markdown if nothing came back).
-
-        The Sprites Apify connector forwards the async run endpoints only: start a run,
-        poll it, then read its dataset."""
+    def _items(self, query: str, max_results: int = 1, wait_seconds: float = 80,
+               sleep=time.sleep) -> list[dict]:
+        """Run the RAG Web Browser Actor. `query` may be a URL or a search phrase."""
         run = self.request("POST", f"v2/actors/{self.ACTOR}/runs",
-                           {"query": url, "maxResults": 1, "outputFormats": ["markdown"]})
+                           {"query": query, "maxResults": max_results,
+                            "outputFormats": ["markdown"]})
         run = (run or {}).get("data") or {}
         run_id = run.get("id")
         if not run_id:
@@ -306,7 +305,23 @@ class Apify(JsonClient):
         items = self.request("GET", f"v2/datasets/{run.get('defaultDatasetId')}/items")
         if isinstance(items, dict):
             items = items.get("data") or items.get("items") or []
-        item = (items or [{}])[0] if isinstance(items, list) else {}
-        meta = item.get("metadata") or {}
-        return {"url": meta.get("url") or url, "title": meta.get("title") or "",
-                "markdown": item.get("markdown") or item.get("text") or ""}
+        out = []
+        for item in (items or []) if isinstance(items, list) else []:
+            meta = item.get("metadata") or {}
+            url = meta.get("url") or item.get("url") or ""
+            out.append({"url": url, "title": meta.get("title") or item.get("title") or "",
+                        "markdown": item.get("markdown") or item.get("text") or ""})
+        return out
+
+    def fetch_page(self, url: str, wait_seconds: float = 80, sleep=time.sleep) -> dict:
+        """{'url', 'title', 'markdown'} for one URL (empty markdown if nothing came back).
+
+        The Sprites Apify connector forwards the async run endpoints only: start a run,
+        poll it, then read its dataset. The Actor also accepts a search phrase as `query`."""
+        items = self._items(url, 1, wait_seconds, sleep)
+        return items[0] if items else {"url": url, "title": "", "markdown": ""}
+
+    def search(self, query: str, max_results: int = 3, wait_seconds: float = 80,
+               sleep=time.sleep) -> list[dict]:
+        """Web search via the same Actor: query is a search phrase, not a URL."""
+        return self._items(query, max_results, wait_seconds, sleep)
