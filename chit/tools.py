@@ -64,8 +64,12 @@ class Toolbox:
             _schema("write_file", "Create or overwrite a file in a cloned repo.",
                     {"repo": S, "path": S, "content": S}, ["repo", "path", "content"]),
             _schema("run_command", "Run a shell command (tests, linters, scripts) inside a cloned "
-                    "repo on the Sprite. Returns exit code and output.",
-                    {"repo": S, "command": S, "timeout_seconds": I}, ["repo", "command"]),
+                    "repo on the Sprite. Returns exit code and output. For the demo tests, "
+                    "use command 'python3 -m unittest discover -s demo -q' from the repo root "
+                    "(or command 'python3 -m unittest -q' with subdir 'demo').",
+                    {"repo": S, "command": S, "timeout_seconds": I,
+                     "subdir": {**S, "description": "Optional folder inside the repo to run in, e.g. demo"}},
+                    ["repo", "command"]),
             _schema("show_diff", "Show uncommitted changes in a cloned repo.", {"repo": S}, ["repo"]),
             _schema("remember", "Save a short note about a project for future sessions.",
                     {"project": S, "note": S}, ["project", "note"]),

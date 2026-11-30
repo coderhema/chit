@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from . import sprite
-from .agent import Agent, MockLLM, ReplyCancelled, ReplyTimeout
+from .agent import Agent, MockLLM, ReplyCancelled, ReplyTimeout, STEP_LIMIT_REPLY
 from .bot_menu import register_bot_menu
 from .clients import LLM, Apify, GitHub, Jev, Pinecone, Telegram
 from .config import Config
@@ -41,7 +41,7 @@ TYPING_PULSE = 4.0
 # After a mid-reply message, wait briefly so close-together messages can be combined.
 STEER_WAIT = 0.4
 CHAT_TIMEOUT = 60.0
-CODE_TIMEOUT = 90.0
+CODE_TIMEOUT = 180.0
 BUSY_CODE = ("I'm still working on the last coding task. I'll keep going with that. "
              "Send a normal question if you want a chat reply now.")
 TIMEOUT_REPLY = "That took too long. Try a shorter request, or ask me again."
@@ -949,10 +949,14 @@ class App:
                     log.info("coding task: using %s", code)
         try:
             reply = agent.handle(chat_id, text, **kwargs)
-            if not plain and looks_like_demo_fix(text) and finish_demo_fix(
-                    agent.toolbox, self.cfg.guest_subdir):
-                if "step limit" in (reply or "").lower():
+            if not plain and looks_like_demo_fix(text):
+                if finish_demo_fix(agent.toolbox, self.cfg.guest_subdir):
                     reply = "I fixed the failing demo tests and sent a diff card."
+                elif reply == STEP_LIMIT_REPLY or "step limit" in (reply or "").lower():
+                    reply = ("I couldn't finish the demo fix in this pass. "
+                             "Send the same request again and I'll keep going.")
+            elif reply == STEP_LIMIT_REPLY or "step limit" in (reply or "").lower():
+                reply = STEP_LIMIT_REPLY
             return reply, "agent"
         except ReplyCancelled:
             raise

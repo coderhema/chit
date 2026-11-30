@@ -34,7 +34,11 @@ FIXED_CALC = (
     "    return a * b\n"
 )
 TEST_CALC = (
+    "import sys\n"
     "import unittest\n"
+    "from pathlib import Path\n"
+    "\n"
+    "sys.path.insert(0, str(Path(__file__).resolve().parent))\n"
     "\n"
     "from calc import add, mul\n"
     "\n"
@@ -97,6 +101,7 @@ class CollectBriefTest(unittest.TestCase):
         self.assertTrue("FAIL" in brief or "AssertionError" in brief or "FAILED" in brief)
         self.assertIn("propose_changes", brief)
         self.assertIn("repo chit", brief)
+        self.assertIn("unittest discover -s demo -q", brief)
 
 
 class DemoFixAppTest(unittest.TestCase):
@@ -194,12 +199,72 @@ class DemoFixAppTest(unittest.TestCase):
         self.assertEqual(kind, "agent")
 
 
+
+    def test_step_limit_without_a_fix_is_a_short_plain_message(self):
+        tmp = Path(tempfile.mkdtemp())
+        origin = make_buggy_chit(tmp)
+        url = f"file://{origin}"
+        app = make_app(tmp, OWNER_CHAT_ID="1", GUEST_MODE="on", STICKERS="off",
+                       GUEST_REPO_URL=url)
+        app.agent.toolbox.workspace.clone(url)
+
+        class OnlyTest:
+            def chat(self, messages, tools=None, max_tokens=None, model=None):
+                return tool_call("run_command", repo="chit",
+                                 command="python3 -m unittest -q demo/test_calc.py")
+
+        app.agent.llm = OnlyTest()
+        app._llm = app.agent.llm
+        # Force a one-step budget through the demo path by wrapping handle.
+        orig = app.agent.handle
+
+        def wrapped(*args, **kwargs):
+            kwargs["max_steps"] = 1
+            return orig(*args, **kwargs)
+
+        app.agent.handle = wrapped
+        reply, kind = app._respond(1, "fix the failing test in demo")
+        self.assertFalse(app.agent.toolbox.new_proposals)
+        self.assertNotIn("I hit my step limit", reply)
+        self.assertNotIn("Last result", reply)
+        self.assertNotIn("ImportError", reply)
+        self.assertNotIn("Traceback", reply)
+        self.assertNotIn("exit code", reply.lower())
+        self.assertIn("couldn't finish", reply.lower())
+        self.assertEqual(kind, "agent")
+
+
+class DemoImportTest(unittest.TestCase):
+    def test_tests_import_when_run_from_the_repo_root(self):
+        root = Path(__file__).resolve().parents[1]
+        out = subprocess.run(
+            ["python3", "-m", "unittest", "-q", "demo/test_calc.py"],
+            cwd=root, capture_output=True, text=True)
+        combined = out.stdout + out.stderr
+        self.assertNotIn("ImportError", combined)
+        self.assertNotEqual(out.returncode, 0)  # the demo bug is still present
+        self.assertTrue("FAIL" in combined or "AssertionError" in combined or "FAILED" in combined)
+
+    def test_wrong_root_command_is_rewritten_to_discover(self):
+        from chit.workspace import normalize_demo_unittest
+        cmd, sub = normalize_demo_unittest("python3 -m unittest -q demo/test_calc.py")
+        self.assertEqual(cmd, "python3 -m unittest discover -s demo -q")
+        self.assertIsNone(sub)
+        cmd, sub = normalize_demo_unittest("python3 -m unittest -q", "demo")
+        self.assertEqual(cmd, "python3 -m unittest -q")
+        self.assertEqual(sub, "demo")
+
+
 class TimeoutConfigTest(unittest.TestCase):
 
     def test_llm_default_timeout_is_sixty(self):
+        from chit.app import CODE_TIMEOUT
         cfg = Config.from_env({"LLM_API_URL": "https://example.invalid/v1",
                                "LLM_MODEL": "m"})
         self.assertEqual(cfg.llm_timeout, 60)
+        self.assertEqual(cfg.max_agent_steps, 15)
+        self.assertEqual(CODE_MAX_STEPS, 15)
+        self.assertEqual(CODE_TIMEOUT, 180.0)
         client = LLM("https://example.invalid/v1", "m", "e")
         self.assertEqual(client.timeout, 60)
         client = LLM("https://example.invalid/v1", "m", "e", timeout=45)

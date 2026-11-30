@@ -75,7 +75,9 @@ class AgentTest(unittest.TestCase):
     def test_step_limit(self):
         llm = ScriptedLLM([tool_call("list_repos")] * 3)
         reply = Agent(llm, self.box, max_steps=3).handle(1, "loop")
-        self.assertIn("step limit", reply)
+        from chit.agent import STEP_LIMIT_REPLY
+        self.assertEqual(reply, STEP_LIMIT_REPLY)
+        self.assertNotIn("Last result", reply)
 
     def test_project_notes_recalled_at_start_and_saved_at_end(self):
         origin = make_origin_repo(self.tmp)

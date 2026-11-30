@@ -24,7 +24,7 @@ DEMO_FIX = re.compile(
     re.I,
 )
 
-CODE_MAX_STEPS = 5
+CODE_MAX_STEPS = 15
 DEMO_FIX_STEPS = 3
 TEST_TIMEOUT = 20
 FILE_CHARS = 4000
@@ -87,19 +87,22 @@ def collect_demo_brief(workspace: Workspace, repo_url: str = "",
             text = text[:FILE_CHARS] + "\n...(truncated)"
         chunks.append(f"### {path.relative_to(root)}\n```\n{text}\n```")
     try:
-        output = workspace.run(repo, "python3 -m unittest -q", timeout=TEST_TIMEOUT,
-                               subdir=rel)
+        output = workspace.run(
+            repo,
+            f"python3 -m unittest discover -s {rel} -q" if rel else "python3 -m unittest -q",
+            timeout=TEST_TIMEOUT)
     except Exception as exc:
         output = f"(could not run tests: {exc})"
     return (
         f"The person wants the failing tests in {subdir}/ of the {repo} repo fixed.\n"
-        "You already have the current files and the test output below. "
-        "Do not spend steps discovering them.\n"
-        "1. Fix the bug in the files. The test output tells you what is wrong.\n"
-        f"2. Re-run only the demo tests with this exact command: "
-        f"cd {subdir} && python3 -m unittest -q\n"
-        "   Do not run tests from the repo root (that runs the whole suite). "
-        "If the tests already passed, do not run them again.\n"
+        "You already have the current files and the failing test output below. "
+        "Do not list files, search the repo, or read the files again.\n"
+        "1. Edit the buggy file now. The test output tells you exactly what is wrong.\n"
+        "2. Re-run only the demo tests from the repo root with this exact command:\n"
+        f"   python3 -m unittest discover -s {subdir} -q\n"
+        "   You may also run `python3 -m unittest -q` with subdir set to "
+        f"{subdir}. Do not run a bare `python3 -m unittest -q` from the repo "
+        "root (that runs the whole suite). If the tests already passed, do not run them again.\n"
         f"3. You must call propose_changes for repo {repo} with a short title and body. "
         "Do this as soon as the tests pass. A text reply is not enough.\n\n"
         + "\n\n".join(chunks)
@@ -124,7 +127,8 @@ def finish_demo_fix(toolbox, subdir: str = "demo") -> bool:
     rel = subdir if (toolbox.workspace.repo_dir(repo) / subdir).is_dir() else None
     try:
         output = toolbox.workspace.run(
-            repo, "python3 -m unittest -q", timeout=TEST_TIMEOUT, subdir=rel)
+            repo, f"python3 -m unittest discover -s {subdir} -q" if rel else
+            "python3 -m unittest -q", timeout=TEST_TIMEOUT)
     except Exception as exc:
         log.warning("demo finish: tests failed to run: %s", exc)
         return False

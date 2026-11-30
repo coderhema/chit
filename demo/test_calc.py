@@ -1,4 +1,9 @@
+import sys
 import unittest
+from pathlib import Path
+
+# Works from the repo root and from demo/.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from calc import add, mul
 

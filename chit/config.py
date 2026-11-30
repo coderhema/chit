@@ -90,7 +90,7 @@ class Config:
     data_dir: Path = Path.home() / ".chit"
     port: int = 8080
     command_timeout: int = 180
-    max_agent_steps: int = 10
+    max_agent_steps: int = 15
     allow_file_urls: bool = False  # tests only: permit file:// clones
     stickers: bool = True  # owner can also toggle at runtime with /stickers
     public_url: str = ""  # https://chit-….sprites.app — used for Mini App links
@@ -141,7 +141,7 @@ class Config:
             data_dir=Path(g("DATA_DIR", str(cls.data_dir))).expanduser(),
             port=int(g("PORT", "8080")),
             command_timeout=int(g("COMMAND_TIMEOUT", "180")),
-            max_agent_steps=int(g("MAX_AGENT_STEPS", "10")),
+            max_agent_steps=int(g("MAX_AGENT_STEPS", "15")),
             allow_file_urls=_flag(g("ALLOW_FILE_URLS", "")),
             stickers=_flag(g("STICKERS", "on")),
             public_url=g("PUBLIC_URL", "").rstrip("/"),

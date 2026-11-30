@@ -22,6 +22,24 @@ SECRET_ENV = re.compile(r"(TOKEN|SECRET|API_KEY|PASSWORD)", re.I)
 
 log = logging.getLogger(__name__)
 
+_UNITTEST = re.compile(r"^python3?\s+-m\s+unittest\b(?P<rest>.*)$", re.I)
+_DEMO_PATH = re.compile(r"(^|\s)demo[/\\]")
+
+
+def normalize_demo_unittest(command: str, subdir: str | None = None) -> tuple[str, str | None]:
+    """If tests are invoked as demo/test_... from the repo root, use discover -s demo."""
+    m = _UNITTEST.match((command or "").strip())
+    if not m or subdir:
+        return command, subdir
+    rest = m.group("rest") or ""
+    if re.search(r"\bdiscover\b", rest) and re.search(r"-s\s+demo\b", rest):
+        return command, subdir
+    if _DEMO_PATH.search(rest):
+        return "python3 -m unittest discover -s demo -q", None
+    return command, subdir
+
+
+
 
 class WorkspaceError(ValueError):
     pass
@@ -138,6 +156,7 @@ class Workspace:
     # --- commands ----------------------------------------------------------
     def run(self, repo: str, command: str, timeout: int | None = None,
             subdir: str | None = None) -> str:
+        command, subdir = normalize_demo_unittest(command, subdir)
         cwd = self.repo_dir(repo)
         if subdir:
             cwd = self._safe_path(repo, subdir)

@@ -16,6 +16,8 @@ from .tools import Toolbox
 
 log = logging.getLogger(__name__)
 
+STEP_LIMIT_REPLY = "I couldn't finish that in one pass. Please ask me to continue."
+
 SYSTEM_PROMPT = """You are Chit. You live on a Fly.io Sprite, a small Linux computer that \
 sleeps when nobody needs it. Your owner chats with you on Telegram, often on a phone and \
 on mobile data.
@@ -234,7 +236,7 @@ class Agent:
                                      "content": result})
                 step += 1
             if reply is None:
-                reply = "I hit my step limit. Last result:\n" + messages[-1]["content"][:600]
+                reply = STEP_LIMIT_REPLY
             log.info("agent handle %.2fs steps_budget=%s", time.perf_counter() - t_all, steps)
             if cancel is not None and cancel.is_set():
                 raise ReplyCancelled()
