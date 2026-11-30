@@ -58,9 +58,11 @@ class Config:
     mock_llm: bool = False
     # Small/fast model for greetings and short small talk (not coding tasks).
     fast_chat_model: str = "poolside/laguna-xs-2.1"
-    # Faster model with tool calling for coding tasks. Kimi K3.1 Pro often takes
-    # 50–120s per step and can time out before the first tool call.
+    # Faster model with tool calling for coding tasks. Probed 2026-11-30:
+    # Lightning returned a native tool call in ~1s; Laguna in ~0.6s. Lightning
+    # is used for coding quality. Per-request HTTP timeout is llm_timeout.
     code_chat_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    llm_timeout: float = 60
 
     # GitHub (OAuth connector)
     github_api_url: str = ""
@@ -121,6 +123,7 @@ class Config:
             or cls.fast_chat_model,
             code_chat_model=g("CODE_CHAT_MODEL", cls.code_chat_model).strip()
             or cls.code_chat_model,
+            llm_timeout=float(g("LLM_TIMEOUT", str(cls.llm_timeout))),
             github_api_url=g("GITHUB_API_URL", "").rstrip("/"),
             github_token=g("GITHUB_TOKEN", ""),
             memory_backend=g("MEMORY_BACKEND", cls.memory_backend).lower(),

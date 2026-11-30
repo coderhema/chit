@@ -143,9 +143,9 @@ class LLM(JsonClient):
     """OpenAI-compatible chat + embeddings (NVIDIA NIM)."""
 
     def __init__(self, base_url: str, model: str, embed_model: str, api_key: str = "",
-                 transport: Transport = urllib_transport):
+                 transport: Transport = urllib_transport, timeout: float = 60):
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        super().__init__(base_url, headers, transport, timeout=120)
+        super().__init__(base_url, headers, transport, timeout=timeout)
         self.model = model
         self.embed_model = embed_model
 

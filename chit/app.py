@@ -28,6 +28,8 @@ from .policy import GuestPolicy
 from .reader import find_url, read_and_summarize
 from .stickers import (REACTION_EMOJI, StickerPolicy, classify_reaction, classify_reply,
                        is_plain_chat, load_pack, pack_meta)
+from .demofix import (CODE_MAX_STEPS, DEMO_FIX_STEPS, collect_demo_brief,
+                      finish_demo_fix, looks_like_demo_fix)
 from .toolparse import strip_tool_markup
 from .tools import Toolbox
 from .workspace import Workspace
@@ -39,7 +41,7 @@ TYPING_PULSE = 4.0
 # After a mid-reply message, wait briefly so close-together messages can be combined.
 STEER_WAIT = 0.4
 CHAT_TIMEOUT = 60.0
-CODE_TIMEOUT = 180.0
+CODE_TIMEOUT = 90.0
 BUSY_CODE = ("I'm still working on the last coding task. I'll keep going with that. "
              "Send a normal question if you want a chat reply now.")
 TIMEOUT_REPLY = "That took too long. Try a shorter request, or ask me again."
@@ -305,7 +307,7 @@ class App:
     def from_config(cls, cfg: Config, messenger: Messenger | None = None) -> "App":
         cfg = with_discovered_connectors(cfg)
         llm = None if cfg.mock_llm else LLM(cfg.llm_api_url, cfg.llm_model, cfg.embed_model,
-                                            cfg.llm_api_key)
+                                            cfg.llm_api_key, timeout=cfg.llm_timeout)
         memory = build_memory(cfg)
         github = GitHub(cfg.github_api_url, cfg.github_token) if cfg.github_api_url else None
         workspace = Workspace(cfg.workspace_dir, cfg.allow_file_urls, cfg.command_timeout,
@@ -334,7 +336,8 @@ class App:
             saved = _read_json(cfg.data_dir / "settings.json").get("llm_model")
             if saved:
                 llm.model = saved
-            app._guest_llm = LLM(cfg.llm_api_url, cfg.llm_model, cfg.embed_model, cfg.llm_api_key)
+            app._guest_llm = LLM(cfg.llm_api_url, cfg.llm_model, cfg.embed_model,
+                                 cfg.llm_api_key, timeout=cfg.llm_timeout)
         try:
             register_bot_menu(messenger, cfg.owner_chat_id)
         except Exception:
@@ -901,9 +904,15 @@ class App:
         extra = GUEST_SYSTEM if role == "guest" else ""
         if extra_context:
             extra = (extra + "\n\n" if extra else "") + extra_context
+        plain = intent.action == CHAT if intent else is_plain_chat(text)
+        if not plain and looks_like_demo_fix(text):
+            brief = collect_demo_brief(
+                agent.toolbox.workspace, self.cfg.guest_repo_url, self.cfg.guest_subdir)
+            if brief:
+                extra = (extra + "\n\n" if extra else "") + brief
+                log.info("coding task: attached demo brief (%s chars)", len(brief))
         kwargs: dict = {"on_tool": on_tool, "extra_system": extra, "cancel": cancel,
                         "deadline": deadline}
-        plain = intent.action == CHAT if intent else is_plain_chat(text)
         if plain:
             kwargs["tools"] = []
             kwargs["max_tokens"] = (EXPLAIN_MAX_TOKENS if _EXPLAIN.search(text)
@@ -914,13 +923,23 @@ class App:
                     and fast != self.current_model()):
                 kwargs["model"] = fast
                 log.info("plain chat: using fast model %s", fast)
-        elif not self.cfg.mock_llm and isinstance(self._llm, LLM):
-            code = self.cfg.code_chat_model
-            if code and code != self.current_model():
-                kwargs["model"] = code
-                log.info("coding task: using %s", code)
+        else:
+            kwargs["max_steps"] = (
+                DEMO_FIX_STEPS if looks_like_demo_fix(text)
+                else min(CODE_MAX_STEPS, self.cfg.max_agent_steps)
+            )
+            if not self.cfg.mock_llm and isinstance(self._llm, LLM):
+                code = self.cfg.code_chat_model
+                if code and code != self.current_model():
+                    kwargs["model"] = code
+                    log.info("coding task: using %s", code)
         try:
-            return agent.handle(chat_id, text, **kwargs), "agent"
+            reply = agent.handle(chat_id, text, **kwargs)
+            if not plain and looks_like_demo_fix(text) and finish_demo_fix(
+                    agent.toolbox, self.cfg.guest_subdir):
+                if "step limit" in (reply or "").lower():
+                    reply = "I fixed the failing demo tests and sent a diff card."
+            return reply, "agent"
         except ReplyCancelled:
             raise
         except ReplyTimeout:

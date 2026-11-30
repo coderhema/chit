@@ -93,8 +93,8 @@ class Toolbox:
             "search_code": lambda repo, pattern, path=None, _subdir=None:
                 ws.search(repo, pattern, subdir=_subdir),
             "write_file": lambda repo, path, content: ws.write_file(repo, path, content),
-            "run_command": lambda repo, command, timeout_seconds=None, _subdir=None:
-                ws.run(repo, command, timeout_seconds, subdir=_subdir),
+            "run_command": lambda repo, command, timeout_seconds=None, _subdir=None, subdir=None:
+                ws.run(repo, command, timeout_seconds, subdir=subdir or _subdir),
             "show_diff": lambda repo: ws.diff(repo),
             "remember": lambda project, note: mem.remember(project, note),
             "recall": lambda project, query:
@@ -103,7 +103,7 @@ class Toolbox:
             "create_issue": self._create_issue,
         }
 
-    def _propose(self, repo: str, title: str, body: str) -> str:
+    def _propose(self, repo: str, title: str = "Code change", body: str = "Proposed by Chit.") -> str:
         stat = self.workspace.diff_stat(repo)
         if not stat:
             return "Error: there are no changes to propose."
